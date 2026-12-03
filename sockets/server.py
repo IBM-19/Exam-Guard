@@ -1,0 +1,28 @@
+import socket
+import sys
+from datetime import datetime
+
+host = sys.argv[1] if len(sys.argv) > 1 else "0.0.0.0"
+port = 9000
+
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind((host, port))
+s.listen(5)
+print("listening on", host, port)
+
+while True:
+    c, a = s.accept()
+    cip = a[0]
+    sip = c.getsockname()[0]
+    kind = "LOCAL" if cip == sip or cip.startswith("127.") else "REMOTE"
+    print("client", cip + ":" + str(a[1]), kind)
+    c.sendall(kind.encode())
+    c.settimeout(1)
+    try:
+        d = c.recv(1024).decode().strip()
+    except OSError:
+        d = ""
+    if d:
+        print("[ExamGuard ALERT]", datetime.now().strftime("%H:%M:%S"), d)
+    c.close()
