@@ -17,12 +17,14 @@ while True:
     sip = c.getsockname()[0]
     kind = "LOCAL" if cip == sip or cip.startswith("127.") else "REMOTE"
     print("client", cip + ":" + str(a[1]), kind)
-    c.sendall(kind.encode())
-    c.settimeout(1)
+    c.settimeout(2)
     try:
         d = c.recv(1024).decode().strip()
     except OSError:
         d = ""
-    if d:
+    if d.startswith("ALERT"):
         print("[ExamGuard ALERT]", datetime.now().strftime("%H:%M:%S"), d)
+    elif d:
+        print("message:", d)
+    c.sendall(kind.encode())
     c.close()
