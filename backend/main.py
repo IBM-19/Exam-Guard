@@ -5,11 +5,20 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as SHTTP
 from sqlalchemy import text
 from backend.config import SERVER_IP
-from backend.database import SessionLocal
-from backend.routes_exams import router as exams_router
+from backend.database import SessionLocal, engine, Base
+from backend import models
 from backend.routes_auth import router as auth_router
+from backend.routes_exams import router as exams_router
 
 app = FastAPI(title="ExamGuard")
+
+
+@app.on_event("startup")
+def init_tables():
+    try:
+        Base.metadata.create_all(bind=engine)
+    except Exception as e:
+        print("table creation failed:", e)
 
 
 @app.exception_handler(RequestValidationError)
@@ -47,6 +56,7 @@ def whoami(request: Request):
     c = request.client.host
     where = "local" if c == SERVER_IP or c.startswith("127.") else "remote"
     return {"client_ip": c, "server_ip": SERVER_IP, "location": where}
+
 
 app.include_router(auth_router)
 app.include_router(exams_router)
