@@ -78,7 +78,7 @@ def signup(payload: RegisterRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/login")
-def login(payload: LoginRequest, response: Response, db: Session = Depends(get_db)):
+def login(payload: LoginRequest, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.email == payload.email.lower()).first()
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(
@@ -87,22 +87,24 @@ def login(payload: LoginRequest, response: Response, db: Session = Depends(get_d
         )
 
     token = create_access_token(user_id=user.id, role=user.role)
-    response.set_cookie(
+    resp = ok(UserResponse.model_validate(user).model_dump())
+    resp.set_cookie(
         key=COOKIE_NAME,
         value=token,
         httponly=True,
         secure=COOKIE_SECURE,
         samesite="strict",
+        path="/",
         max_age=JWT_EXPIRE_HOURS * 3600,
     )
-
-    return ok(UserResponse.model_validate(user).model_dump())
+    return resp
 
 
 @router.post("/logout")
-def logout(response: Response):
-    response.delete_cookie(key=COOKIE_NAME)
-    return ok({"logged_out": True})
+def logout():
+    resp = ok({"logged_out": True})
+    resp.delete_cookie(key=COOKIE_NAME, path="/")
+    return resp
 
 
 @router.post("/change-password")
