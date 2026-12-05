@@ -7,6 +7,7 @@ from sqlalchemy import text
 from backend.config import SERVER_IP
 from backend.database import SessionLocal
 from backend.routes_exams import router as exams_router
+from backend.routes_auth import router as auth_router
 
 app = FastAPI(title="ExamGuard")
 
@@ -47,5 +48,5 @@ def whoami(request: Request):
     where = "local" if c == SERVER_IP or c.startswith("127.") else "remote"
     return {"client_ip": c, "server_ip": SERVER_IP, "location": where}
 
-
+app.include_router(auth_router)
 app.include_router(exams_router)
