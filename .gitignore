@@ -183,3 +183,9 @@ cython_debug/
 venv/
 __pycache__/
 
+
+uploads/
+.model_cache/
+
+uploads/
+.model_cache/

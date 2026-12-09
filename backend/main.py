@@ -1,7 +1,9 @@
+import os
 import socket
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as SHTTP
 from sqlalchemy import text
 from backend.config import SERVER_IP
@@ -11,6 +13,9 @@ from backend.routes_auth import router as auth_router
 from backend.routes_exams import router as exams_router
 
 app = FastAPI(title="ExamGuard")
+
+os.makedirs("uploads/questions", exist_ok=True)
+app.mount("/api/v1/uploads", StaticFiles(directory="uploads"), name="uploads")
 
 
 @app.on_event("startup")
