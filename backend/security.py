@@ -1,11 +1,11 @@
 from datetime import datetime, timedelta, timezone
 import bcrypt
 from cryptography.fernet import Fernet
-from fastapi import Cookie, Depends, HTTPException, status
+from fastapi import Cookie, Depends, HTTPException, Request, status
 import jwt
 from sqlalchemy.orm import Session
 
-from backend.config import COOKIE_SECURE, FERNET_KEY, JWT_SECRET
+from backend.config import COOKIE_SECURE, FERNET_KEY, JWT_SECRET, TRUSTED_PROXY
 from backend.database import get_db
 from backend.models import User
 
@@ -107,3 +107,11 @@ def require_admin(current_user: User = Depends(get_current_user)) -> User:
             detail="Admin privileges required.",
         )
     return current_user
+
+
+def client_ip(request: Request) -> str:
+    peer = request.client.host
+    real = request.headers.get("x-real-ip")
+    if real and TRUSTED_PROXY and peer == TRUSTED_PROXY:
+        return real
+    return peer
