@@ -1,9 +1,13 @@
+﻿--extra-index-url https://download.pytorch.org/whl/cpu
 fastapi
-uvicorn
+uvicorn[standard]
 sqlalchemy
 psycopg2-binary
-pydantic[email]
-PyJWT
-bcrypt
-cryptography
 python-dotenv
+pyjwt
+bcrypt
+email-validator
+python-multipart
+pillow
+torch
+sentence-transformers
