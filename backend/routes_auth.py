@@ -2,16 +2,14 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.orm import Session
 
-from backend.config import COOKIE_SECURE
 from backend.database import get_db
 from backend.models import User
 from backend.schemas import ok
 from backend.security import (
     COOKIE_NAME,
-    JWT_EXPIRE_HOURS,
-    create_access_token,
     get_current_user,
     hash_password,
+    set_auth_cookie,
     verify_password,
 )
 
@@ -86,17 +84,8 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
             detail="Invalid email or password.",
         )
 
-    token = create_access_token(user_id=user.id, role=user.role)
     resp = ok(UserResponse.model_validate(user).model_dump())
-    resp.set_cookie(
-        key=COOKIE_NAME,
-        value=token,
-        httponly=True,
-        secure=COOKIE_SECURE,
-        samesite="strict",
-        path="/",
-        max_age=JWT_EXPIRE_HOURS * 3600,
-    )
+    set_auth_cookie(resp, user)
     return resp
 
 

@@ -5,18 +5,17 @@ from fastapi import Cookie, Depends, HTTPException, status
 import jwt
 from sqlalchemy.orm import Session
 
-from backend.config import FERNET_KEY, JWT_SECRET
+from backend.config import COOKIE_SECURE, FERNET_KEY, JWT_SECRET
 from backend.database import get_db
 from backend.models import User
 
 JWT_ALGORITHM = "HS256"
-JWT_EXPIRE_HOURS = 12
+JWT_EXPIRE_MINUTES = 30
 COOKIE_NAME = "examguard_token"
 
 fernet = Fernet(FERNET_KEY.encode())
 
 
-# --- Password Hashing (bcrypt) ---
 def hash_password(plain_password: str) -> str:
     salt = bcrypt.gensalt()
     return bcrypt.hashpw(plain_password.encode("utf-8"), salt).decode("utf-8")
@@ -29,7 +28,6 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
     )
 
 
-# --- Symmetric Encryption (Fernet) ---
 def encrypt_text(plain_text: str) -> str:
     return fernet.encrypt(plain_text.encode("utf-8")).decode("utf-8")
 
@@ -38,9 +36,8 @@ def decrypt_text(cipher_text: str) -> str:
     return fernet.decrypt(cipher_text.encode("utf-8")).decode("utf-8")
 
 
-# --- JWT Token Helpers ---
 def create_access_token(user_id: int, role: str) -> str:
-    expire = datetime.now(timezone.utc) + timedelta(hours=JWT_EXPIRE_HOURS)
+    expire = datetime.now(timezone.utc) + timedelta(minutes=JWT_EXPIRE_MINUTES)
     payload = {
         "sub": str(user_id),
         "role": role,
@@ -64,7 +61,18 @@ def decode_access_token(token: str) -> dict:
         )
 
 
-# --- FastAPI Dependencies (Auth & RBAC Guards) ---
+def set_auth_cookie(response, user: User) -> None:
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=create_access_token(user_id=user.id, role=user.role),
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite="strict",
+        path="/",
+        max_age=JWT_EXPIRE_MINUTES * 60,
+    )
+
+
 def get_current_user(
     examguard_token: str | None = Cookie(default=None),
     db: Session = Depends(get_db),
