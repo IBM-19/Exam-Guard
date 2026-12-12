@@ -1,0 +1,13 @@
+[Unit]
+Description=ExamGuard FastAPI backend
+After=network.target postgresql.service examguard-sock.service
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/Exam-Guard
+EnvironmentFile=/home/ubuntu/Exam-Guard/.env
+ExecStart=/home/ubuntu/Exam-Guard/venv/bin/gunicorn backend.main:app -k uvicorn.workers.UvicornWorker --workers 1 --timeout 120 --bind 192.168.XX.20:8000
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
