@@ -1,0 +1,12 @@
+[Unit]
+Description=ExamGuard TCP alert daemon
+After=network.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/Exam-Guard
+ExecStart=/home/ubuntu/Exam-Guard/venv/bin/python sockets/server.py 127.0.0.1
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
