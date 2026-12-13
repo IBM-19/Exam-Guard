@@ -11,6 +11,7 @@ from backend.database import SessionLocal, engine, Base
 from backend import models
 from backend.routes_auth import router as auth_router
 from backend.routes_exams import router as exams_router
+from backend.security import client_ip
 
 app = FastAPI(title="ExamGuard")
 
@@ -58,9 +59,15 @@ def health():
 
 @app.get("/api/v1/whoami")
 def whoami(request: Request):
-    c = request.client.host
-    where = "local" if c == SERVER_IP or c.startswith("127.") else "remote"
-    return {"client_ip": c, "server_ip": SERVER_IP, "location": where}
+    real = client_ip(request)
+    where = "local" if real == SERVER_IP or real.startswith("127.") else "remote"
+    return {
+        "client_ip": real,
+        "peer_ip": request.client.host,
+        "x_real_ip": request.headers.get("x-real-ip"),
+        "server_ip": SERVER_IP,
+        "location": where,
+    }
 
 
 app.include_router(auth_router)
