@@ -50,6 +50,11 @@ def pub(e):
     }
 
 
+def remaining(e, a):
+    end = naive(a.started_at) + timedelta(minutes=e.duration_minutes)
+    return max(0, int((end - naive(now_utc())).total_seconds()))
+
+
 def get_exam(db, eid):
     e = db.query(Exam).filter(Exam.id == eid).first()
     if not e:
@@ -144,6 +149,50 @@ def list_all(db=Depends(get_db), u=Depends(get_current_user)):
     return ok([pub(e) for e in db.query(Exam).all()])
 
 
+@router.get("/my-attempts")
+def my_attempts(db=Depends(get_db), u=Depends(get_current_user)):
+    rows = db.query(ExamAttempt).filter(ExamAttempt.user_id == u.id).order_by(ExamAttempt.id.desc()).all()
+    out = []
+    for a in rows:
+        e = db.query(Exam).filter(Exam.id == a.exam_id).first()
+        out.append({
+            "attempt_id": a.id,
+            "exam_id": a.exam_id,
+            "exam_title": e.title if e else "",
+            "status": a.status,
+            "score": a.score,
+            "total": pub(e)["total_marks"] if e else None,
+            "started_at": naive(a.started_at).isoformat(),
+            "submitted_at": naive(a.submitted_at).isoformat() if a.submitted_at else None,
+        })
+    return ok(out)
+
+
+@router.get("/attempts/{aid}")
+def attempt_detail(aid: int, db=Depends(get_db), u=Depends(get_current_user)):
+    a = db.query(ExamAttempt).filter(ExamAttempt.id == aid).first()
+    if not a or (a.user_id != u.id and u.role != "admin"):
+        raise HTTPException(404, "Attempt not found")
+    e = db.query(Exam).filter(Exam.id == a.exam_id).first()
+    report = None
+    for lg in db.query(TelemetryLog).filter(TelemetryLog.attempt_id == a.id).order_by(TelemetryLog.id.desc()).all():
+        if lg.event_type == "AI_GRADING_REPORT":
+            report = json.loads(lg.details)
+            break
+    return ok({
+        "attempt_id": a.id,
+        "exam_id": a.exam_id,
+        "exam_title": e.title if e else "",
+        "status": a.status,
+        "score": a.score,
+        "total": pub(e)["total_marks"] if e else None,
+        "violation_count": a.violation_count,
+        "started_at": naive(a.started_at).isoformat(),
+        "submitted_at": naive(a.submitted_at).isoformat() if a.submitted_at else None,
+        "breakdown": report,
+    })
+
+
 @router.get("/{eid}")
 def get_one(eid: int, db=Depends(get_db), u=Depends(get_current_user)):
     return ok(pub(get_exam(db, eid)))
@@ -194,9 +243,14 @@ def list_attempts(eid: int, db=Depends(get_db), u=Depends(require_admin)):
             if lg.event_type == "AI_GRADING_REPORT":
                 report = json.loads(lg.details)
                 break
+        beats = [lg for lg in logs if lg.event_type == "HEARTBEAT_OK"]
+        last = beats[-1] if beats else None
         out.append({
             "attempt_id": a.id,
             "user_id": a.user_id,
+            "bound_subnet": subnet(a.bound_ip),
+            "last_rtt_ms": last.rtt_ms if last else None,
+            "last_seen": naive(last.created_at).isoformat() if last else None,
             "student_name": student.full_name if student else f"User #{a.user_id}",
             "student_email": student.email if student else "",
             "bound_ip": a.bound_ip,
@@ -232,6 +286,7 @@ def start(eid: int, body: StartIn, req: Request, db=Depends(get_db), u=Depends(g
     d["bound_ip"] = a.bound_ip
     d["bound_subnet"] = subnet(a.bound_ip)
     d["started_at"] = naive(a.started_at).isoformat()
+    d["remaining_seconds"] = remaining(e, a)
     return ok(d, code)
 
 
@@ -244,7 +299,7 @@ def heartbeat(eid: int, body: HeartbeatIn, req: Request, db=Depends(get_db), u=D
     check_ip(db, a, ip, rtt)
     log(db, a, ip, rtt, "HEARTBEAT_OK", "ok")
     db.commit()
-    return ok({"rtt_ms": rtt, "observed_ip": ip, "status": a.status})
+    return ok({"rtt_ms": rtt, "observed_ip": ip, "status": a.status, "remaining_seconds": remaining(get_exam(db, eid), a)})
 
 
 @router.post("/{eid}/violation")
