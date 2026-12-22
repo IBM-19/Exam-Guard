@@ -189,3 +189,12 @@ uploads/
 
 uploads/
 .model_cache/
+  
+
+# SSL certificates and private keys
+*.key
+*.crt
+*.pem
+
+# Frontend dependencies
+node_modules/

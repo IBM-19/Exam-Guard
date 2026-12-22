@@ -3,10 +3,11 @@ Description=ExamGuard FastAPI backend
 After=network.target postgresql.service examguard-sock.service
 
 [Service]
-User=ubuntu
-WorkingDirectory=/home/ubuntu/Exam-Guard
-EnvironmentFile=/home/ubuntu/Exam-Guard/.env
-ExecStart=/home/ubuntu/Exam-Guard/venv/bin/gunicorn backend.main:app -k uvicorn.workers.UvicornWorker --workers 1 --timeout 120 --bind 192.168.XX.20:8000
+User=bsai25019-api
+WorkingDirectory=/home/bsai25019-api/Exam-Guard
+EnvironmentFile=/home/bsai25019-api/Exam-Guard/.env
+Environment="COOKIE_SECURE=true"
+ExecStart=/home/bsai25019-api/Exam-Guard/venv/bin/gunicorn backend.main:app -k uvicorn.workers.UvicornWorker --workers 1 --timeout 120 --bind 192.168.19.20:8000 --forwarded-allow-ips=192.168.19.10
 Restart=always
 
 [Install]
