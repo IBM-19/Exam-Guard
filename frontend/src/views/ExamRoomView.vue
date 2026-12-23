@@ -23,6 +23,26 @@ let beat = null
 let armed = false
 const cam = ref(null)
 const camErr = ref('')
+const strikes = ref(0)
+const warn = ref('')
+let warnT = null
+
+function onProctor(ev) {
+  let d = null
+  try {
+    d = JSON.parse(ev.data)
+  } catch (e) {
+    return
+  }
+  if (typeof d.strikes === 'number') strikes.value = d.strikes
+  const m = d.warning || d.message
+  if (m) {
+    warn.value = m
+    clearTimeout(warnT)
+    warnT = setTimeout(() => { warn.value = '' }, 6000)
+  }
+  if (d.locked) lock('Your exam was locked by the proctor' + (m ? ': ' + m : '.'))
+}
 let ws = null
 let sender = null
 const frame = document.createElement('canvas')
@@ -41,6 +61,7 @@ function startProctor() {
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://'
   ws = new WebSocket(proto + location.host + '/ws/proctor/' + aid.value)
   ws.binaryType = 'arraybuffer'
+  ws.onmessage = onProctor
   sender = setInterval(sendFrame, 400)
 }
 
@@ -249,11 +270,13 @@ onBeforeUnmount(() => {
           <svg width="96" height="24" viewBox="0 0 96 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><polyline :points="spark" /></svg>
           {{ rtt === null ? 'Connection lost' : rtt + ' ms' }}
         </span>
+        <span class="strikes" :aria-label="strikes + ' of 3 proctor strikes'"><i v-for="n in 3" :key="n" :class="{ on: n <= strikes }"></i>{{ strikes }}/3</span>
         <span class="clock" :class="{ low: left < 60 }" role="timer" aria-label="Time left">{{ clock }}</span>
       </header>
       <div class="prog" :class="{ low: left < 60 }"><i :style="{ width: pctLeft + '%' }"></i></div>
       <video v-if="cam" :ref="setVid" class="campv" autoplay muted playsinline aria-label="Your camera preview"></video>
       <div class="xbody">
+        <div v-if="warn" class="err" role="alert">{{ warn }}</div>
         <section class="pane">
           <p class="muted">Question {{ cur + 1 }} of {{ exam.questions.length }} &middot; {{ q.marks }} {{ q.marks === 1 ? 'mark' : 'marks' }}</p>
           <h2 style="font-size: 1.3rem">{{ q.q }}</h2>
