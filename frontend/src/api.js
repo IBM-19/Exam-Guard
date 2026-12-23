@@ -27,8 +27,10 @@ async function call(method, path, body, form) {
   }
   if (!res.ok) {
     let msg = (data && (data.error || data.detail || data.message)) || 'Request failed (' + res.status + ')'
+    if (res.status === 429) msg = 'Too many attempts. Please wait before trying again.'
     const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg))
     err.status = res.status
+    if (res.status === 429) err.retryAfter = parseInt(res.headers.get('Retry-After'), 10) || 30
     throw err
   }
   return data && data.data !== undefined ? data.data : data
