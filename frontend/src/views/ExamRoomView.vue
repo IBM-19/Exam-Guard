@@ -23,6 +23,19 @@ let beat = null
 let armed = false
 const cam = ref(null)
 const camErr = ref('')
+let vidEl = null
+
+function setVid(el) {
+  vidEl = el
+  if (el && cam.value && el.srcObject !== cam.value) el.srcObject = cam.value
+}
+
+function stopCam() {
+  if (cam.value) {
+    cam.value.getTracks().forEach((t) => t.stop())
+    cam.value = null
+  }
+}
 
 async function allowCam() {
   camErr.value = ''
@@ -57,6 +70,7 @@ function stop() {
   clearInterval(tick)
   clearInterval(beat)
   armed = false
+  stopCam()
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
 }
 
@@ -207,6 +221,7 @@ onBeforeUnmount(() => {
         <span class="clock" :class="{ low: left < 60 }" role="timer" aria-label="Time left">{{ clock }}</span>
       </header>
       <div class="prog" :class="{ low: left < 60 }"><i :style="{ width: pctLeft + '%' }"></i></div>
+      <video v-if="cam" :ref="setVid" class="campv" autoplay muted playsinline aria-label="Your camera preview"></video>
       <div class="xbody">
         <section class="pane">
           <p class="muted">Question {{ cur + 1 }} of {{ exam.questions.length }} &middot; {{ q.marks }} {{ q.marks === 1 ? 'mark' : 'marks' }}</p>
@@ -237,3 +252,11 @@ onBeforeUnmount(() => {
     </template>
   </div>
 </template>
+
+<style scoped>
+.campv { position: fixed; right: 16px; bottom: 16px; width: 160px; height: 120px; border-radius: 14px; object-fit: cover; transform: scaleX(-1); border: 1px solid var(--line); background: #000; z-index: 6; }
+.strikes { display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; color: var(--mute); }
+.strikes i { width: 12px; height: 12px; border-radius: 50%; background: #ffffff1f; }
+.strikes i.on { background: var(--bad); box-shadow: 0 0 10px var(--bad); }
+.lost { color: var(--warn); font-size: 0.85rem; }
+</style>
