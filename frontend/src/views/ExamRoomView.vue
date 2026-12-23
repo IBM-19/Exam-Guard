@@ -23,6 +23,35 @@ let beat = null
 let armed = false
 const cam = ref(null)
 const camErr = ref('')
+let ws = null
+let sender = null
+const frame = document.createElement('canvas')
+frame.width = 320
+frame.height = 240
+
+function sendFrame() {
+  if (!ws || ws.readyState !== 1 || ws.bufferedAmount > 200000 || !vidEl || vidEl.readyState < 2) return
+  frame.getContext('2d').drawImage(vidEl, 0, 0, 320, 240)
+  frame.toBlob((b) => {
+    if (b && ws && ws.readyState === 1) ws.send(b)
+  }, 'image/jpeg', 0.6)
+}
+
+function startProctor() {
+  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://'
+  ws = new WebSocket(proto + location.host + '/ws/proctor/' + aid.value)
+  ws.binaryType = 'arraybuffer'
+  sender = setInterval(sendFrame, 400)
+}
+
+function stopProctor() {
+  clearInterval(sender)
+  if (ws) {
+    ws.onclose = null
+    ws.close()
+    ws = null
+  }
+}
 let vidEl = null
 
 function setVid(el) {
@@ -70,6 +99,7 @@ function stop() {
   clearInterval(tick)
   clearInterval(beat)
   armed = false
+  stopProctor()
   stopCam()
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
 }
@@ -127,6 +157,7 @@ async function enter() {
     armed = true
     fx.boost = false
     state.value = 'live'
+    startProctor()
   } catch (e) {
     err.value = 'Fullscreen is required and your browser refused it. Allow fullscreen and try again.'
   }
