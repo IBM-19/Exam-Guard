@@ -44,12 +44,24 @@ function onProctor(ev) {
   if (d.locked) lock('Your exam was locked by the proctor' + (m ? ': ' + m : '.'))
 }
 let ws = null
+let retry = 0
+let retryT = null
+const pstate = ref('')
+const camLost = ref(false)
 let sender = null
 const frame = document.createElement('canvas')
 frame.width = 320
 frame.height = 240
 
 function sendFrame() {
+  try {
+    doSend()
+  } catch (e) {
+    return
+  }
+}
+
+function doSend() {
   if (!ws || ws.readyState !== 1 || ws.bufferedAmount > 200000 || !vidEl || vidEl.readyState < 2) return
   frame.getContext('2d').drawImage(vidEl, 0, 0, 320, 240)
   frame.toBlob((b) => {
@@ -58,15 +70,30 @@ function sendFrame() {
 }
 
 function startProctor() {
+  openSocket()
+  sender = setInterval(sendFrame, 400)
+}
+
+function openSocket() {
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://'
   ws = new WebSocket(proto + location.host + '/ws/proctor/' + aid.value)
   ws.binaryType = 'arraybuffer'
   ws.onmessage = onProctor
-  sender = setInterval(sendFrame, 400)
+  ws.onopen = () => {
+    retry = 0
+    pstate.value = ''
+  }
+  ws.onclose = () => {
+    if (state.value !== 'live') return
+    pstate.value = 'Proctor connection lost, retrying'
+    retryT = setTimeout(openSocket, Math.min(8000, 1000 * 2 ** retry))
+    retry++
+  }
 }
 
 function stopProctor() {
   clearInterval(sender)
+  clearTimeout(retryT)
   if (ws) {
     ws.onclose = null
     ws.close()
@@ -179,6 +206,7 @@ async function enter() {
     fx.boost = false
     state.value = 'live'
     startProctor()
+    cam.value.getVideoTracks()[0].onended = () => { camLost.value = true }
   } catch (e) {
     err.value = 'Fullscreen is required and your browser refused it. Allow fullscreen and try again.'
   }
@@ -270,6 +298,8 @@ onBeforeUnmount(() => {
           <svg width="96" height="24" viewBox="0 0 96 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><polyline :points="spark" /></svg>
           {{ rtt === null ? 'Connection lost' : rtt + ' ms' }}
         </span>
+        <span v-if="camLost" class="lost">Camera lost</span>
+        <span v-if="pstate" class="lost">{{ pstate }}</span>
         <span class="strikes" :aria-label="strikes + ' of 3 proctor strikes'"><i v-for="n in 3" :key="n" :class="{ on: n <= strikes }"></i>{{ strikes }}/3</span>
         <span class="clock" :class="{ low: left < 60 }" role="timer" aria-label="Time left">{{ clock }}</span>
       </header>
