@@ -21,6 +21,23 @@ const msg = ref('')
 let tick = null
 let beat = null
 let armed = false
+const cam = ref(null)
+const camErr = ref('')
+
+async function allowCam() {
+  camErr.value = ''
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    camErr.value = 'The camera needs a secure connection (HTTPS or localhost).'
+    return
+  }
+  try {
+    cam.value = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 }, audio: false })
+  } catch (e) {
+    if (e.name === 'NotAllowedError') camErr.value = 'Camera permission was denied. Allow it in the address bar and try again.'
+    else if (e.name === 'NotFoundError') camErr.value = 'No camera was found on this device.'
+    else camErr.value = 'The camera could not be started.'
+  }
+}
 
 const q = computed(() => exam.value.questions[cur.value])
 const done = computed(() => answers.value.filter((a, i) => (exam.value.questions[i].type === 'mcq' ? a >= 0 : String(a).trim() !== '')).length)
@@ -175,8 +192,10 @@ onBeforeUnmount(() => {
       <h1>{{ exam.title }}</h1>
       <p class="muted">{{ exam.questions.length }} questions &middot; {{ exam.total_marks }} marks &middot; {{ clock }} left</p>
       <div v-if="err" class="err" role="alert">{{ err }}</div>
-      <p>The exam runs in fullscreen. If you leave fullscreen, switch tabs or click away from this window, the exam locks immediately and scores 0.</p>
-      <button class="btn primary" @click="enter">Enter fullscreen and begin</button>
+      <p>The exam needs your camera and runs in fullscreen. If you leave fullscreen, switch tabs or click away from this window, the exam locks immediately and scores 0.</p>
+      <div v-if="camErr" class="err" role="alert">{{ camErr }}</div>
+      <button v-if="!cam" class="btn primary" @click="allowCam">Allow camera</button>
+      <button v-else class="btn primary" @click="enter">Enter fullscreen and begin</button>
     </div>
     <template v-else>
       <header class="xbar">
