@@ -3,6 +3,12 @@ export function ts(s) {
   return new Date(/Z|[+-]\d\d:?\d\d$/.test(s) ? s : s + 'Z')
 }
 
+let onAuthLost = null
+
+export function setUnauthorizedHandler(fn) {
+  onAuthLost = fn
+}
+
 async function call(method, path, body, form) {
   const opts = { method: method, credentials: 'include', headers: {} }
   if (form) {
@@ -28,6 +34,7 @@ async function call(method, path, body, form) {
   if (!res.ok) {
     let msg = (data && (data.error || data.detail || data.message)) || 'Request failed (' + res.status + ')'
     if (res.status === 429) msg = 'Too many attempts. Please wait before trying again.'
+    if (res.status === 401 && onAuthLost && !/\/auth\/(login|register|me)$/.test(path)) onAuthLost()
     const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg))
     err.status = res.status
     if (res.status === 429) err.retryAfter = parseInt(res.headers.get('Retry-After'), 10) || 30
