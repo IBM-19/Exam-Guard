@@ -107,3 +107,19 @@ th { color: var(--mute); font-weight: 600; font-size: 0.82rem; }
 @media (min-width: 801px) { .xbar .clock { display: none; } }
 @media (max-width: 800px) { .ringclock { display: none; } }
 @media (prefers-reduced-motion: reduce) { .view > *, .skel { animation: none; } .pill, .btn, .glow::after { transition: none; } }
+
+.printhead { display: none; }
+@media print {
+  @page { margin: 16mm; }
+  body { background: #fff; }
+  .top, .fx, .glow, .noprint, .btn, .veil { display: none !important; }
+  .page { padding: 0; }
+  .page .view > * { max-width: none; animation: none; }
+  * { color: #000 !important; background: transparent !important; box-shadow: none !important; backdrop-filter: none !important; filter: none !important; }
+  .pane { border: 1px solid #bbb; border-radius: 8px; }
+  .printhead { display: block; font: 600 12pt var(--font); margin-bottom: 12pt; padding-bottom: 6pt; border-bottom: 1px solid #000; }
+  h1 { font-size: 20pt; }
+  th, td { border-bottom: 1px solid #bbb; }
+  tr { break-inside: avoid; }
+  .badge { border: 1px solid #000; }
+}

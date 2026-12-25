@@ -21,6 +21,113 @@ const msg = ref('')
 let tick = null
 let beat = null
 let armed = false
+const cam = ref(null)
+const camErr = ref('')
+const strikes = ref(0)
+const warn = ref('')
+let warnT = null
+
+function onProctor(ev) {
+  let d = null
+  try {
+    d = JSON.parse(ev.data)
+  } catch (e) {
+    return
+  }
+  if (typeof d.strikes === 'number') strikes.value = d.strikes
+  const m = d.warning || d.message
+  if (m) {
+    warn.value = m
+    clearTimeout(warnT)
+    warnT = setTimeout(() => { warn.value = '' }, 6000)
+  }
+  if (d.locked) lock('Your exam was locked by the proctor' + (m ? ': ' + m : '.'))
+}
+let ws = null
+let retry = 0
+let retryT = null
+const pstate = ref('')
+const camLost = ref(false)
+let sender = null
+const frame = document.createElement('canvas')
+frame.width = 320
+frame.height = 240
+
+function sendFrame() {
+  try {
+    doSend()
+  } catch (e) {
+    return
+  }
+}
+
+function doSend() {
+  if (!ws || ws.readyState !== 1 || ws.bufferedAmount > 200000 || !vidEl || vidEl.readyState < 2) return
+  frame.getContext('2d').drawImage(vidEl, 0, 0, 320, 240)
+  frame.toBlob((b) => {
+    if (b && ws && ws.readyState === 1) ws.send(b)
+  }, 'image/jpeg', 0.6)
+}
+
+function startProctor() {
+  openSocket()
+  sender = setInterval(sendFrame, 400)
+}
+
+function openSocket() {
+  const proto = location.protocol === 'https:' ? 'wss://' : 'ws://'
+  ws = new WebSocket(proto + location.host + '/ws/proctor/' + aid.value)
+  ws.binaryType = 'arraybuffer'
+  ws.onmessage = onProctor
+  ws.onopen = () => {
+    retry = 0
+    pstate.value = ''
+  }
+  ws.onclose = () => {
+    if (state.value !== 'live') return
+    pstate.value = 'Proctor connection lost, retrying'
+    retryT = setTimeout(openSocket, Math.min(8000, 1000 * 2 ** retry))
+    retry++
+  }
+}
+
+function stopProctor() {
+  clearInterval(sender)
+  clearTimeout(retryT)
+  if (ws) {
+    ws.onclose = null
+    ws.close()
+    ws = null
+  }
+}
+let vidEl = null
+
+function setVid(el) {
+  vidEl = el
+  if (el && cam.value && el.srcObject !== cam.value) el.srcObject = cam.value
+}
+
+function stopCam() {
+  if (cam.value) {
+    cam.value.getTracks().forEach((t) => t.stop())
+    cam.value = null
+  }
+}
+
+async function allowCam() {
+  camErr.value = ''
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    camErr.value = 'The camera needs a secure connection (HTTPS or localhost).'
+    return
+  }
+  try {
+    cam.value = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240 }, audio: false })
+  } catch (e) {
+    if (e.name === 'NotAllowedError') camErr.value = 'Camera permission was denied. Allow it in the address bar and try again.'
+    else if (e.name === 'NotFoundError') camErr.value = 'No camera was found on this device.'
+    else camErr.value = 'The camera could not be started.'
+  }
+}
 
 const q = computed(() => exam.value.questions[cur.value])
 const done = computed(() => answers.value.filter((a, i) => (exam.value.questions[i].type === 'mcq' ? a >= 0 : String(a).trim() !== '')).length)
@@ -40,6 +147,8 @@ function stop() {
   clearInterval(tick)
   clearInterval(beat)
   armed = false
+  stopProctor()
+  stopCam()
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
 }
 
@@ -96,6 +205,8 @@ async function enter() {
     armed = true
     fx.boost = false
     state.value = 'live'
+    startProctor()
+    cam.value.getVideoTracks()[0].onended = () => { camLost.value = true }
   } catch (e) {
     err.value = 'Fullscreen is required and your browser refused it. Allow fullscreen and try again.'
   }
@@ -175,8 +286,10 @@ onBeforeUnmount(() => {
       <h1>{{ exam.title }}</h1>
       <p class="muted">{{ exam.questions.length }} questions &middot; {{ exam.total_marks }} marks &middot; {{ clock }} left</p>
       <div v-if="err" class="err" role="alert">{{ err }}</div>
-      <p>The exam runs in fullscreen. If you leave fullscreen, switch tabs or click away from this window, the exam locks immediately and scores 0.</p>
-      <button class="btn primary" @click="enter">Enter fullscreen and begin</button>
+      <p>The exam needs your camera and runs in fullscreen. If you leave fullscreen, switch tabs or click away from this window, the exam locks immediately and scores 0.</p>
+      <div v-if="camErr" class="err" role="alert">{{ camErr }}</div>
+      <button v-if="!cam" class="btn primary" @click="allowCam">Allow camera</button>
+      <button v-else class="btn primary" @click="enter">Enter fullscreen and begin</button>
     </div>
     <template v-else>
       <header class="xbar">
@@ -185,10 +298,15 @@ onBeforeUnmount(() => {
           <svg width="96" height="24" viewBox="0 0 96 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><polyline :points="spark" /></svg>
           {{ rtt === null ? 'Connection lost' : rtt + ' ms' }}
         </span>
+        <span v-if="camLost" class="lost">Camera lost</span>
+        <span v-if="pstate" class="lost">{{ pstate }}</span>
+        <span class="strikes" :aria-label="strikes + ' of 3 proctor strikes'"><i v-for="n in 3" :key="n" :class="{ on: n <= strikes }"></i>{{ strikes }}/3</span>
         <span class="clock" :class="{ low: left < 60 }" role="timer" aria-label="Time left">{{ clock }}</span>
       </header>
       <div class="prog" :class="{ low: left < 60 }"><i :style="{ width: pctLeft + '%' }"></i></div>
+      <video v-if="cam" :ref="setVid" class="campv" autoplay muted playsinline aria-label="Your camera preview"></video>
       <div class="xbody">
+        <div v-if="warn" class="err" role="alert">{{ warn }}</div>
         <section class="pane">
           <p class="muted">Question {{ cur + 1 }} of {{ exam.questions.length }} &middot; {{ q.marks }} {{ q.marks === 1 ? 'mark' : 'marks' }}</p>
           <h2 style="font-size: 1.3rem">{{ q.q }}</h2>
@@ -218,3 +336,11 @@ onBeforeUnmount(() => {
     </template>
   </div>
 </template>
+
+<style scoped>
+.campv { position: fixed; right: 16px; bottom: 16px; width: 160px; height: 120px; border-radius: 14px; object-fit: cover; transform: scaleX(-1); border: 1px solid var(--line); background: #000; z-index: 6; }
+.strikes { display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; color: var(--mute); }
+.strikes i { width: 12px; height: 12px; border-radius: 50%; background: #ffffff1f; }
+.strikes i.on { background: var(--bad); box-shadow: 0 0 10px var(--bad); }
+.lost { color: var(--warn); font-size: 0.85rem; }
+</style>

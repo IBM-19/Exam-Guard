@@ -3,11 +3,17 @@ import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { api } from '../api'
 import { fx } from '../fx'
+import { auth } from '../auth'
 
 const route = useRoute()
 const d = ref(null)
 const err = ref('')
 const loading = ref(true)
+const today = new Date().toLocaleDateString()
+
+function print() {
+  window.print()
+}
 
 const pct = computed(() => (d.value && d.value.total ? Math.round((d.value.score / d.value.total) * 100) : 0))
 const locked = computed(() => d.value && d.value.status.startsWith('LOCKED'))
@@ -34,6 +40,7 @@ onMounted(async () => {
     <router-link to="/lobby">Back to exams</router-link>
   </div>
   <template v-else>
+    <div class="printhead">ExamGuard scorecard &middot; {{ auth.user.full_name }} &middot; attempt {{ d.attempt_id }} &middot; {{ today }}</div>
     <h1>{{ d.exam_title }}</h1>
     <p class="sub">
       <span class="badge" :class="d.status === 'SUBMITTED' ? 'ok' : d.status === 'IN_PROGRESS' ? 'warn' : 'bad'">{{ d.status.replace(/_/g, ' ').toLowerCase() }}</span>
@@ -72,6 +79,6 @@ onMounted(async () => {
         </table>
       </div>
     </section>
-    <p style="margin-top: 16px"><router-link to="/lobby">Back to exams</router-link></p>
+    <p class="noprint row" style="margin-top: 16px"><button class="btn" @click="print">Download PDF</button><router-link to="/lobby">Back to exams</router-link></p>
   </template>
 </template>
