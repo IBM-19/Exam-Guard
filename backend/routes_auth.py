@@ -1,3 +1,5 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.orm import Session
@@ -17,11 +19,15 @@ router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
 
 
 # --- Request / Response Schemas ---
-class RegisterRequest(BaseModel):
+class AccountDetails(BaseModel):
     full_name: str = Field(..., min_length=2, max_length=120)
     email: EmailStr
     password: str = Field(..., min_length=6, max_length=128)
-    role: str = Field(default="user", pattern="^(user|admin)$")
+
+
+class RegisterRequest(AccountDetails):
+    # Older clients explicitly send the candidate role.
+    role: Literal["user"] = "user"
 
 
 class LoginRequest(BaseModel):
@@ -57,7 +63,7 @@ def _create_user(payload: RegisterRequest, db: Session):
         full_name=payload.full_name.strip(),
         email=payload.email.lower(),
         password_hash=hash_password(payload.password),
-        role=payload.role,
+        role="user",
     )
     db.add(new_user)
     db.commit()
