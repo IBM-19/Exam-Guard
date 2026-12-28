@@ -1,6 +1,6 @@
-# ExamGuard Phase 2 deployment
+# ExamGuard Phase 3, Block 1 deployment
 
-Lab network: 192.168.XX.0/24, host-only, no gateway. Replace XX with the last two digits of Partner A's roll number.
+The checked-in files use XX = 19 on the host-only network. Keep the host-only interface without a gateway. Back up existing site and service files before replacing them. Take the baseline scan in [ufw-rules.md](ufw-rules.md) before changing either firewall.
 
 | Host | Name | IP |
 |---|---|---|
@@ -33,21 +33,30 @@ Add this line to `/etc/hosts`:
 
 ```
 sudo apt install nginx
-sudo cp deploy/nginx-lab.conf /etc/nginx/sites-available/lab
-sudo ln -s /etc/nginx/sites-available/lab /etc/nginx/sites-enabled/lab
-sudo rm /etc/nginx/sites-enabled/default
+sudo install -d /etc/nginx/ssl
+# First installation only. Keep the existing pair on subsequent deployments.
+sudo openssl req -x509 -newkey rsa:3072 -nodes -days 365 \
+  -subj /CN=bsai25019-web \
+  -addext 'subjectAltName=DNS:bsai25019-web,IP:192.168.19.10' \
+  -keyout /etc/nginx/ssl/web.key -out /etc/nginx/ssl/web.crt
+sudo install -m 644 deploy/ratelimit.conf /etc/nginx/conf.d/ratelimit.conf
+sudo install -m 644 deploy/nginx-lab.conf /etc/nginx/sites-available/examguard
+# Enable this site once. Disable any old default or duplicate lab site first.
+sudo ln -sfn /etc/nginx/sites-available/examguard /etc/nginx/sites-enabled/examguard
 sudo nginx -t
 sudo systemctl enable --now nginx
 sudo systemctl reload nginx
 ```
 
-Copy the frontend build from the laptop:
+Build with `npm ci` and `npm run build` in frontend on the laptop. The live Block 1 build uses frontend revision `897cdea` for the login countdown without the later camera client. Copy the build to VM1, then install the assets before the entry point.
 
 ```
-scp -r frontend/dist/* USER@192.168.XX.10:/tmp/app/
-sudo mkdir -p /var/www/app
-sudo rm -rf /var/www/app/*
-sudo cp -r /tmp/app/* /var/www/app/
+# Laptop
+scp -r frontend/dist bsai25019-web@192.168.19.10:~/block1-dist
+# VM1
+sudo mkdir -p /var/www/examguard
+sudo cp -r ~/block1-dist/assets /var/www/examguard/
+sudo cp ~/block1-dist/index.html /var/www/examguard/
 ```
 
 ## VM2: database
@@ -72,9 +81,9 @@ host examguard_db examguard 127.0.0.1/32 scram-sha-256
 DATABASE_URL=postgresql+psycopg2://examguard:PASSWORD@127.0.0.1:5432/examguard_db
 JWT_SECRET=...
 FERNET_KEY=...
-SERVER_IP=192.168.XX.20
-TRUSTED_PROXY=192.168.XX.10
-COOKIE_SECURE=false
+SERVER_IP=192.168.19.20
+TRUSTED_PROXY=192.168.19.10
+COOKIE_SECURE=true
 ```
 
 ```
@@ -82,21 +91,34 @@ sudo cp deploy/examguard-sock.service /etc/systemd/system/
 sudo cp deploy/examguard-api.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now examguard-sock examguard-api
+sudo systemctl restart examguard-api
 ```
 
-## Checks
+## Checks from the host
+
+Apply [the firewall rules](ufw-rules.md) at the consoles. Copy only the public web.crt from VM1 and compare its SHA-256 fingerprint with the console copy. Keep web.key on VM1. Use Bash for these checks.
 
 ```
-sudo ss -tulnp
-curl http://192.168.XX.10/api/v1/health
-curl http://192.168.XX.10/api/v1/whoami
+curl -I http://192.168.19.10/api/v1/health
+curl -vk https://192.168.19.10/api/v1/health
+openssl s_client -connect 192.168.19.10:443 -servername bsai25019-web \
+  -CAfile web.crt -verify_hostname bsai25019-web -verify_return_error -brief </dev/null
+curl -v --cacert web.crt --resolve bsai25019-web:443:192.168.19.10 https://bsai25019-web/api/v1/health
+for i in {1..20}; do
+  curl -sS --cacert web.crt -o /dev/null -w "$i %{http_code}\n" \
+    -H 'Content-Type: application/json' -d '{}' https://192.168.19.10/api/v1/auth/login
+done
 ```
 
-Expected: FastAPI on 192.168.XX.20:8000, PostgreSQL on 127.0.0.1:5432, socket daemon on 127.0.0.1:9000, Nginx on 0.0.0.0:80. The whoami reply shows peer_ip 192.168.XX.10 and x_real_ip 192.168.XX.1.
+Port 80 redirects old links to HTTPS with 301. TLS ends at VM1. VM1 forwards HTTP to VM2 on port 8000. PostgreSQL and the alert daemon listen on loopback ports 5432 and 9000. Check with `sudo ss -lntp` on VM2.
+
+After a minute without logins, the first four empty requests reach validation (400). The remaining 16 return 429. Match the timestamps with `sudo grep 'limiting requests' /var/log/nginx/error.log` on VM1. Keep Retry-After in sync with the 5 requests/minute rate. Check the Secure, HttpOnly and Strict session cookie flags after login. Redact cookie values from evidence.
 
 ## Reboot test
 
 ```
-sudo reboot
-systemctl status examguard-api examguard-sock postgresql nginx
+# After a planned restart, on VM1
+systemctl status nginx ufw
+# On VM2
+systemctl status examguard-api examguard-sock postgresql ufw
 ```
