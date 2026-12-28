@@ -11,3 +11,8 @@ python-multipart
 pillow
 torch
 sentence-transformers
+cryptography
+
+# MediaPipe Tasks with one headless OpenCV provider for the VM.
+mediapipe==0.10.31
+opencv-python-headless==4.13.0.92

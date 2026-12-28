@@ -186,10 +186,9 @@ __pycache__/
 
 uploads/
 .model_cache/
-
-uploads/
-.model_cache/
-  
+private_storage/
+*.task
+*.tflite
 
 # SSL certificates and private keys
 *.key

@@ -1,4 +1,36 @@
-# ExamGuard Phase 3, Block 1 deployment
+# ExamGuard Phase 3 deployment
+
+## Block 2 model setup
+
+Run from the project root using the same account and Python environment as the API.
+Use Python 3.12 on VM2. From an activated virtual environment on Windows or Linux, run
+
+```sh
+python -m pip install -r requirements.txt
+python -m deploy.download_proctor_models
+python -m deploy.download_proctor_models --check
+python -m unittest -v deploy.test_proctor_setup
+```
+
+On Linux, `bash deploy/download_proctor_models.sh` runs the same installer. The
+first run downloads about 16 MB from Google. Repeating setup reuses valid models
+and replaces damaged files only after verifying the replacement. The offline
+`--check` verifies file hashes. The tests also process a generated JPEG on the CPU
+without a camera or database.
+
+MediaPipe 0.10.31 keeps the headless OpenCV build as the only provider of
+`cv2`. Its Windows and Linux packages both contain an internal
+`cp39-cp39-linux_x86_64` tag. This causes a platform warning from `pip check`
+or `uv pip check` even where the model tests pass. Verify the tests on each host.
+
+The defaults are `private_storage/models` and `private_storage/evidence`.
+Override them using `PROCTOR_MODELS_DIR` and `EVIDENCE_DIR` in the environment
+or project `.env`. Relative paths start at the repository root. Keep both
+directories outside public uploads and exclude them from submission archives
+and container builds. The retention and size settings are reserved for the
+recorder. This setup does not capture or delete evidence.
+
+## Block 1 network setup
 
 The checked-in files use XX = 19 on the host-only network. Keep the host-only interface without a gateway. Back up existing site and service files before replacing them. Take the baseline scan in [ufw-rules.md](ufw-rules.md) before changing either firewall.
 
