@@ -26,7 +26,7 @@ class InvalidFrame(ValueError):
     """A camera/transport error, never a missing-face observation."""
 
 
-def _decode(jpeg: bytes) -> np.ndarray:
+def decode_jpeg(jpeg: bytes) -> np.ndarray:
     if not isinstance(jpeg, bytes) or not 0 < len(jpeg) <= MAX_FRAME_BYTES:
         raise InvalidFrame("Expected a binary JPEG of at most 256 KiB")
     if not jpeg.endswith(b"\xff\xd9"):
@@ -161,7 +161,7 @@ class ProctorAnalyzer:
             self._models.close()
 
     def analyze(self, jpeg: bytes) -> FrameAnalysis:
-        rgb = _decode(jpeg)
+        rgb = decode_jpeg(jpeg)
         brightness = float(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).mean())
         with self._lock:
             if self._closed:
@@ -200,7 +200,7 @@ class ProctorAnalyzer:
 
 def annotate_jpeg(jpeg: bytes, result: FrameAnalysis) -> bytes:
     """Render only when a caller needs a review image. Nothing is saved here."""
-    frame = cv2.cvtColor(_decode(jpeg), cv2.COLOR_RGB2BGR)
+    frame = cv2.cvtColor(decode_jpeg(jpeg), cv2.COLOR_RGB2BGR)
 
     def caption(text, x, y, color):
         size, _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.4, 1)

@@ -27,8 +27,28 @@ The defaults are `private_storage/models` and `private_storage/evidence`.
 Override them using `PROCTOR_MODELS_DIR` and `EVIDENCE_DIR` in the environment
 or project `.env`. Relative paths start at the repository root. Keep both
 directories outside public uploads and exclude them from submission archives
-and container builds. The retention and size settings are reserved for the
-recorder. This setup does not capture or delete evidence.
+and container builds. Model setup does not capture or delete evidence.
+
+### Private proctor recordings
+
+The API creates one recorder per worker. Keep the single-worker service setting
+while buffers and write locks live in process memory. The future WebSocket handler
+should open `app.state.recorder.session(attempt_id)` as a context manager, call
+`session.record(jpeg)` once per frame, and pass `flagged=analysis` on that same
+call only when the policy requests evidence. Run encoding off the event loop.
+Call `session.clear()` on pause and exit the context on submission or disconnect.
+Live Peek returns a JPEG only while a frame is less than two seconds old.
+
+Each flag produces a private `snapshot.jpg` and silent VP8 `replay.webm`
+(`video/webm`). The clip covers up to eight seconds, with shorter clips at
+startup or after a gap. Only authenticated, authorized handlers should expose
+these files. Never mount the evidence directory as static content.
+
+The API sweeps on startup, hourly and before publishing new evidence. The default
+retention is seven days. The 500 MiB limit applies to published recording pairs.
+The oldest pairs may expire sooner to make room. Leave extra disk space for a
+temporary encoding. Treat missing files as expired when displaying past events.
+Run `python -m unittest -v backend.test_proctor_recorder` for synthetic tests.
 
 ## Block 1 network setup
 
