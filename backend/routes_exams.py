@@ -5,11 +5,11 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from backend.database import get_db
-from backend.grader import grade_subjective
-from backend.models import Exam, ExamAttempt, TelemetryLog, User
-from backend.security import get_current_user, require_admin, encrypt_text, decrypt_text
+from backend.models import AttemptControl, Exam, ExamAttempt, TelemetryLog, User
+from backend.security import client_ip, get_current_user, require_admin, encrypt_text, decrypt_text
 from backend.schemas import ExamCreate, ExamUpdate, StartIn, HeartbeatIn, ViolationIn, SubmitIn, ok
 
 router = APIRouter(prefix="/api/v1/exams", tags=["exams"])
@@ -50,9 +50,37 @@ def pub(e):
     }
 
 
+def control_for(attempt):
+    if attempt.control is None:
+        attempt.control = AttemptControl(paused_seconds=0, revision=0, warning_id=0)
+    return attempt.control
+
+
+def freeze_timer(attempt, now):
+    control = control_for(attempt)
+    if control.paused_at is None:
+        control.paused_at = now
+        control.resume_status = attempt.status
+
+
+def resume_timer(attempt, now):
+    control = control_for(attempt)
+    if control.paused_at is not None:
+        control.paused_seconds += max(0, (naive(now) - naive(control.paused_at)).total_seconds())
+        control.paused_at = None
+
+
+def time_left(exam, attempt, now):
+    control = attempt.control
+    end = naive(attempt.started_at) + timedelta(minutes=exam.duration_minutes)
+    if control:
+        end += timedelta(seconds=control.paused_seconds)
+        now = control.paused_at or now
+    return (end - naive(now)).total_seconds()
+
+
 def remaining(e, a):
-    end = naive(a.started_at) + timedelta(minutes=e.duration_minutes)
-    return max(0, int((end - naive(now_utc())).total_seconds()))
+    return max(0, int(time_left(e, a, now_utc())))
 
 
 def get_exam(db, eid):
@@ -64,16 +92,26 @@ def get_exam(db, eid):
 
 def alert(msg):
     try:
-        s = socket.create_connection(("127.0.0.1", 9000), timeout=1)
-        s.sendall(msg.encode())
-        s.recv(16)
-        s.close()
+        with socket.create_connection(("127.0.0.1", 9000), timeout=1) as s:
+            s.sendall(msg.encode())
+            return s.recv(16) in (b"LOCAL", b"REMOTE")
     except OSError:
-        pass
+        return False
 
 
 def log(db, a, ip, rtt, ev, det):
-    db.add(TelemetryLog(attempt_id=a.id, event_type=ev, source_ip=ip, rtt_ms=rtt, details=det))
+    row = TelemetryLog(attempt_id=a.id, event_type=ev, source_ip=ip, rtt_ms=rtt, details=det)
+    db.add(row)
+    return row
+
+
+def exam_alert(db, a, ip, message):
+    # The exam decision is already committed before contacting the daemon.
+    delivered = alert(message)
+    log(db, a, ip, 0, "SOCKET_ALERT", json.dumps({
+        "payload": message, "port": 9000, "delivered": delivered,
+    }))
+    db.commit()
 
 
 def check_ip(db, a, ip, rtt):
@@ -82,18 +120,22 @@ def check_ip(db, a, ip, rtt):
         a.violation_count = (a.violation_count or 0) + 1
         log(db, a, ip, rtt, "IP_MISMATCH", "bound " + a.bound_ip + " observed " + ip)
         db.commit()
-        alert("ALERT IP_MISMATCH user=%s exam=%s bound=%s observed=%s" % (a.user_id, a.exam_id, a.bound_ip, ip))
+        exam_alert(db, a, ip, f"ALERT IP_MISMATCH user={a.user_id} exam={a.exam_id} bound={a.bound_ip} observed={ip}")
         raise HTTPException(403, "IP mismatch, attempt locked")
 
 
-def active(db, eid, uid):
-    a = db.query(ExamAttempt).filter(ExamAttempt.exam_id == eid, ExamAttempt.user_id == uid).order_by(ExamAttempt.id.desc()).first()
+def active(db, eid, uid, *, allow_pause=False):
+    # Serialize status changes with the proctor while preserving review access.
+    a = (db.query(ExamAttempt).filter_by(exam_id=eid, user_id=uid)
+         .order_by(ExamAttempt.id.desc()).with_for_update().first())
     if not a:
         raise HTTPException(404, "No attempt found")
-    if a.status in ("LOCKED_IP_MISMATCH", "LOCKED_CHEATING"):
+    if a.status == "LOCKED_IP_MISMATCH" or (a.status == "LOCKED_CHEATING" and not allow_pause):
         raise HTTPException(403, f"Attempt locked ({a.status})")
-    if a.status == "SUBMITTED":
+    if a.status == "SUBMITTED" or a.submitted_at is not None:
         raise HTTPException(400, "Already submitted")
+    if a.status == "PAUSED_BY_ADMIN" and not allow_pause:
+        raise HTTPException(409, "Exam paused by examiner")
     return a
 
 
@@ -269,7 +311,7 @@ def start(eid: int, body: StartIn, req: Request, db=Depends(get_db), u=Depends(g
     e = get_exam(db, eid)
     if decrypt_text(e.access_pin_enc) != body.pin:
         raise HTTPException(403, "Wrong PIN")
-    ip = req.client.host
+    ip = client_ip(req)
     a = db.query(ExamAttempt).filter(ExamAttempt.exam_id == eid, ExamAttempt.user_id == u.id).first()
     if a:
         a = active(db, eid, u.id)
@@ -283,6 +325,7 @@ def start(eid: int, body: StartIn, req: Request, db=Depends(get_db), u=Depends(g
         code = 201
     d = pub(e)
     d["attempt_id"] = a.id
+    d["status"] = a.status
     d["bound_ip"] = a.bound_ip
     d["bound_subnet"] = subnet(a.bound_ip)
     d["started_at"] = naive(a.started_at).isoformat()
@@ -293,8 +336,8 @@ def start(eid: int, body: StartIn, req: Request, db=Depends(get_db), u=Depends(g
 @router.post("/{eid}/heartbeat")
 def heartbeat(eid: int, body: HeartbeatIn, req: Request, db=Depends(get_db), u=Depends(get_current_user)):
     get_exam(db, eid)
-    a = active(db, eid, u.id)
-    ip = req.client.host
+    a = active(db, eid, u.id, allow_pause=True)
+    ip = client_ip(req)
     rtt = round(max(time.time() * 1000 - body.sent_at, 0.0), 2)
     check_ip(db, a, ip, rtt)
     log(db, a, ip, rtt, "HEARTBEAT_OK", "ok")
@@ -304,32 +347,38 @@ def heartbeat(eid: int, body: HeartbeatIn, req: Request, db=Depends(get_db), u=D
 
 @router.post("/{eid}/violation")
 def report_violation(eid: int, body: ViolationIn, req: Request, db=Depends(get_db), u=Depends(get_current_user)):
-    get_exam(db, eid)
+    e = get_exam(db, eid)
     a = active(db, eid, u.id)
-    ip = req.client.host
+    ip = client_ip(req)
+    check_ip(db, a, ip, 0)
+    now = now_utc()
+    if time_left(e, a, now) <= 0:
+        raise HTTPException(409, "Time is up")
+    freeze_timer(a, now)
     a.status = "LOCKED_CHEATING"
-    a.score = 0.0
-    a.violation_count = (a.violation_count or 0) + 1
-    a.submitted_at = now_utc()
-    log(db, a, ip, 0.0, "SCREEN_VIOLATION", body.reason)
+    delta = int(a.violation_count < req.app.state.proctor.config.max_strikes)
+    a.violation_count += delta
+    log(db, a, ip, 0.0, "SCREEN_VIOLATION", json.dumps({
+        "message": body.reason, "incident_id": uuid4().hex, "strike_delta": delta,
+        "strikes": a.violation_count, "rules": ["screen"],
+    }))
     db.commit()
-    alert("ALERT SCREEN_VIOLATION user=%s exam=%s ip=%s reason=%s" % (u.id, eid, ip, body.reason))
-    return ok({"status": a.status, "score": 0.0, "reason": body.reason})
+    exam_alert(db, a, ip, f"ALERT SCREEN_VIOLATION user={u.id} exam={eid} ip={ip}")
+    return ok({"status": a.status, "score": a.score, "reason": body.reason})
 
 
 @router.post("/{eid}/submit")
 def submit(eid: int, body: SubmitIn, req: Request, db=Depends(get_db), u=Depends(get_current_user)):
     e = get_exam(db, eid)
     a = active(db, eid, u.id)
-    ip = req.client.host
+    ip = client_ip(req)
     check_ip(db, a, ip, 0.0)
-    now = naive(now_utc())
-    if now > naive(a.started_at) + timedelta(minutes=e.duration_minutes):
+    if time_left(e, a, now_utc()) <= 0:
         a.status = "SUBMITTED"
         a.submitted_at = now_utc()
         log(db, a, ip, 0.0, "LATE_SUBMIT", "submitted after deadline")
         db.commit()
-        alert("ALERT LATE_SUBMIT user=%s exam=%s ip=%s" % (u.id, eid, ip))
+        exam_alert(db, a, ip, f"ALERT LATE_SUBMIT user={u.id} exam={eid} ip={ip}")
         raise HTTPException(400, "Time is up")
 
     questions = json.loads(e.questions_json)
@@ -358,6 +407,9 @@ def submit(eid: int, body: SubmitIn, req: Request, db=Depends(get_db), u=Depends
                 "correct": is_correct,
             })
         else:
+            # Load the separate text model only when a submission needs it.
+            from backend.grader import grade_subjective
+
             strictness = q.get("strictness", "normal")
             res = grade_subjective(
                 student_answer=str(stu_ans),

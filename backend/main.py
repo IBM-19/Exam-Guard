@@ -1,5 +1,7 @@
+import asyncio
 import os
 import socket
+from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -9,22 +11,36 @@ from sqlalchemy import text
 from backend.config import SERVER_IP
 from backend.database import SessionLocal, engine, Base
 from backend import models
+from backend.proctor_admin import router as proctor_admin_router
+from backend.proctor_recorder import ProctorRecorder
+from backend.proctor_routes import build_runtime, router as proctor_router
 from backend.routes_auth import router as auth_router
 from backend.routes_exams import router as exams_router
 from backend.security import client_ip
 
-app = FastAPI(title="ExamGuard")
 
-os.makedirs("uploads/questions", exist_ok=True)
-app.mount("/api/v1/uploads", StaticFiles(directory="uploads"), name="uploads")
-
-
-@app.on_event("startup")
-def init_tables():
+@asynccontextmanager
+async def lifespan(app: FastAPI):
     try:
         Base.metadata.create_all(bind=engine)
     except Exception as e:
         print("table creation failed:", e)
+    app.state.recorder = ProctorRecorder()
+    app.state.proctor = await asyncio.to_thread(build_runtime)
+    maintenance = asyncio.create_task(app.state.recorder.maintain())
+    try:
+        yield
+    finally:
+        maintenance.cancel()
+        with suppress(asyncio.CancelledError):
+            await maintenance
+        await asyncio.to_thread(app.state.proctor.close)
+
+
+app = FastAPI(title="ExamGuard", lifespan=lifespan)
+
+os.makedirs("uploads/questions", exist_ok=True)
+app.mount("/api/v1/uploads", StaticFiles(directory="uploads"), name="uploads")
 
 
 @app.exception_handler(RequestValidationError)
@@ -72,3 +88,5 @@ def whoami(request: Request):
 
 app.include_router(auth_router)
 app.include_router(exams_router)
+app.include_router(proctor_router)
+app.include_router(proctor_admin_router)
