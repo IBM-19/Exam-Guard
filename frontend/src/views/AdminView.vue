@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { api, ts } from '../api'
 import { fx } from '../fx'
 import ProctorWall from '../components/ProctorWall.vue'
+import WireFeed from '../components/WireFeed.vue'
 
 const tab = ref('live')
 const exams = ref([])
@@ -215,7 +216,7 @@ onBeforeUnmount(() => clearInterval(poll))
     </template>
   </div>
 
-  <ProctorWall v-else-if="tab === 'proctor'" />
+  <div v-else-if="tab === 'proctor'"><ProctorWall /><WireFeed /></div>
 
   <form v-else class="card" novalidate @submit.prevent="create">
     <div class="cols">
