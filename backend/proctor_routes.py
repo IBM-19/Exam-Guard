@@ -5,21 +5,20 @@ import json
 import logging
 import time
 from contextlib import ExitStack, suppress
-from dataclasses import asdict, dataclass
-from datetime import timedelta
+from dataclasses import asdict, dataclass, field
 
 import cv2
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import contains_eager
+from sqlalchemy.orm import contains_eager, joinedload
 from starlette.concurrency import run_in_threadpool
 
 from backend.config import COOKIE_SECURE
 from backend.database import SessionLocal
-from backend.models import Exam, ExamAttempt, User
+from backend.models import Exam, ExamAttempt, TelemetryLog, User
 from backend.proctor_ai import MAX_FRAME_BYTES, InvalidFrame, ProctorAnalyzer
 from backend.proctor_policy import PolicyConfig, ProctorPolicy
-from backend.routes_exams import alert, log, naive, now_utc
+from backend.routes_exams import alert, freeze_timer, log, now_utc, remaining, time_left
 from backend.security import COOKIE_NAME, client_ip, decode_access_token
 
 router = APIRouter()
@@ -60,17 +59,18 @@ def authenticate(ws: WebSocket, attempt_id: int) -> Identity:
 
 def _attempt(db, identity, *, lock=False):
     query = (db.query(ExamAttempt).join(ExamAttempt.student).join(ExamAttempt.exam)
-             .options(contains_eager(ExamAttempt.exam))
+             .options(contains_eager(ExamAttempt.exam).load_only(Exam.duration_minutes))
              .filter(ExamAttempt.id == identity.attempt_id, ExamAttempt.user_id == identity.user_id,
                      User.role == "user", Exam.is_active.is_(True)))
     if lock:
         query = query.with_for_update(of=ExamAttempt)
+    else:
+        query = query.options(joinedload(ExamAttempt.control))
     attempt = query.first()
     if (not attempt or attempt.bound_ip != identity.ip or attempt.submitted_at is not None
             or attempt.status not in ACTIVE | CONTROL_ONLY or time.time() >= identity.expires):
         raise StreamDenied
-    deadline = naive(attempt.started_at) + timedelta(minutes=attempt.exam.duration_minutes)
-    if attempt.status != "PAUSED_BY_ADMIN" and naive(now_utc()) >= deadline:
+    if time_left(attempt.exam, attempt, now_utc()) <= 0:
         raise StreamDenied
     return attempt
 
@@ -79,10 +79,20 @@ def _attempt(db, identity, *, lock=False):
 class State:
     status: str
     strikes: int
+    revision: int
+    seconds: int = field(compare=False)
+    warning_id: int = field(compare=False)
+
+    @classmethod
+    def from_attempt(cls, attempt):
+        control = attempt.control
+        return cls(attempt.status, attempt.violation_count, control.revision if control else 0,
+                   remaining(attempt.exam, attempt), control.warning_id if control else 0)
 
     def message(self, config, event=None):
         data = {
             "type": "state_sync", "status": self.status, "strikes": self.strikes,
+            "remaining_seconds": self.seconds,
             "max_strikes": config.max_strikes, "locked": self.status == "LOCKED_CHEATING",
         }
         if event:
@@ -100,23 +110,32 @@ class State:
 def read_state(identity):
     with SessionLocal() as db:
         attempt = _attempt(db, identity)
-        return State(attempt.status, attempt.violation_count)
+        return State.from_attempt(attempt)
+
+
+def warnings_since(attempt_id, after, through):
+    with SessionLocal() as db:
+        rows = (db.query(TelemetryLog).filter_by(attempt_id=attempt_id, event_type="ADMIN_WARN")
+                .filter(TelemetryLog.id > after, TelemetryLog.id <= through)
+                .order_by(TelemetryLog.id).all())
+        return [json.loads(row.details)["message"] for row in rows]
 
 
 def _persist(identity, previous, event, analysis, buffer, jpeg):
     """Commit the decision before attempting the separate loopback TCP alert."""
     with SessionLocal() as db:
         attempt = _attempt(db, identity, lock=True)
-        current = State(attempt.status, attempt.violation_count)
+        current = State.from_attempt(attempt)
         if current != previous:
             return current, False  # Discard a stale decision after an examiner action.
         evidence = buffer.record(jpeg, flagged=analysis) if event.save_evidence else None
         if event.locked:
+            freeze_timer(attempt, now_utc())
             attempt.status = "LOCKED_CHEATING"
         elif event.event_type == "needs_review":
             attempt.status = "NEEDS_REVIEW"
         attempt.violation_count += event.strike_delta
-        state = State(attempt.status, attempt.violation_count)
+        state = State.from_attempt(attempt)
         details = asdict(event)
         if evidence:
             details["evidence"] = asdict(evidence)
@@ -128,14 +147,16 @@ def _persist(identity, previous, event, analysis, buffer, jpeg):
         log(db, attempt, identity.ip, 0, "PROCTOR_" + event.event_type.upper(), json.dumps(details))
         db.commit()
     if event.alert:
-        delivered = alert(f"ALERT PROCTOR attempt={identity.attempt_id} user={identity.user_id} "
-                          f"incident={event.incident_id} rules={','.join(event.rules)} "
-                          f"status={state.status} strikes={state.strikes}")
+        payload = (f"ALERT PROCTOR attempt={identity.attempt_id} user={identity.user_id} "
+                   f"incident={event.incident_id} rules={','.join(event.rules)} "
+                   f"status={state.status} strikes={state.strikes}")
+        delivered = alert(payload)
         with SessionLocal() as db:
             attempt = db.get(ExamAttempt, identity.attempt_id)
             if attempt:
                 log(db, attempt, identity.ip, 0, "SOCKET_ALERT", json.dumps({
                     "incident_id": event.incident_id, "delivered": delivered, "port": 9000,
+                    "payload": payload,
                 }))
                 db.commit()
     return state, True
@@ -150,23 +171,24 @@ class ProctorRuntime:
     def resume(self, identity, state):
         cached = self.recent.pop((identity.attempt_id, identity.user_id), None)
         if cached:
-            policy, timer = cached
+            policy, revision, timer = cached
             timer.cancel()
-            if policy.strikes == state.strikes:
+            if policy.strikes == state.strikes and revision == state.revision:
                 return policy
+            return policy.after_intervention(state.strikes)
         return self.new_policy(state)
 
     def new_policy(self, state):
         return ProctorPolicy(self.config, strikes=min(state.strikes, self.config.max_strikes))
 
-    def retain(self, identity, policy):
+    def retain(self, identity, policy, revision):
         policy.interrupt()
         key = identity.attempt_id, identity.user_id
         timer = asyncio.get_running_loop().call_later(60, self.recent.pop, key, None)
-        self.recent[key] = policy, timer
+        self.recent[key] = policy, revision, timer
 
     def close(self):
-        for _, timer in self.recent.values():
+        for _, _, timer in self.recent.values():
             timer.cancel()
         self.recent.clear()
         if self.analyzer:
@@ -258,6 +280,7 @@ async def proctor_socket(ws: WebSocket, attempt_id: int):
         queue = asyncio.Queue(maxsize=1)
         reader = asyncio.create_task(_receive(ws, queue))
         idle_reported = False
+        last_warning = state.warning_id
         try:
             await ws.send_json(state.message(runtime.config))
             if runtime.analyzer is None:
@@ -275,15 +298,22 @@ async def proctor_socket(ws: WebSocket, attempt_id: int):
                     return
                 received, jpeg = item
                 current = await run_in_threadpool(read_state, identity)
+                if current.warning_id > last_warning:
+                    messages = await run_in_threadpool(warnings_since, attempt_id, last_warning, current.warning_id)
+                    for message in messages:
+                        await ws.send_json(dict(current.message(runtime.config), type="admin_message",
+                                                category="examiner", message=message))
+                    last_warning = current.warning_id
                 if current != state:
                     buffer.clear()
-                    if current.strikes != state.strikes or state.status == "LOCKED_CHEATING":
-                        policy = runtime.new_policy(current)
-                    else:
-                        policy.interrupt()
+                    resumed = state.status in CONTROL_ONLY and current.status in ACTIVE
+                    policy = policy.after_intervention(current.strikes)
                     state = current
                     idle_reported = False
-                    await ws.send_json(state.message(runtime.config))
+                    update = state.message(runtime.config)
+                    if resumed:
+                        update["type"] = "unlocked"
+                    await ws.send_json(update)
                     # Never analyze a frame sent before a resume.
                     continue
                 # Review may intentionally stop the camera while the socket stays open.
@@ -307,7 +337,7 @@ async def proctor_socket(ws: WebSocket, attempt_id: int):
             pass
         finally:
             reader.cancel()
-            if state.status != "LOCKED_CHEATING" and state.strikes == policy.strikes:
-                runtime.retain(identity, policy)
+            if state.strikes == policy.strikes:
+                runtime.retain(identity, policy, state.revision)
             with suppress(asyncio.CancelledError, WebSocketDisconnect):
                 await reader

@@ -98,7 +98,8 @@ one. On connection and on an external state change, expect a message like
 {"type":"state_sync","status":"IN_PROGRESS","strikes":0,"max_strikes":3,"locked":false}
 ```
 
-Events keep those fields and add `message`, `priority` and `category`.
+State updates also include `remaining_seconds` from the server. Camera
+events keep those fields and add `message`, `priority` and `category`.
 The event types are `advisory`, `warning`, `needs_review`, `locked` and
 `technical_error`. Use `category` to style `lighting`, `tip`, `technical` and
 `behavior` messages. Use the server's strike count. A review can have zero
@@ -109,7 +110,7 @@ strikes. Student messages never include private media keys.
 | `IN_PROGRESS` | Send frames and allow answers. |
 | `NEEDS_REVIEW` | Keep the socket open and allow answers. The client can stop frames during review without generating camera-loss warnings. |
 | `PAUSED_BY_ADMIN` | Keep the socket open, retain typed answers and stop frames. Heartbeats continue. Submission returns HTTP 409. |
-| `LOCKED_CHEATING` | Stop frames and block submission. An AI lock leaves the score unset. Keep the socket open for status updates. |
+| `LOCKED_CHEATING` | Stop frames, freeze the clock and block submission. Keep answers and the socket open. New locks leave the score unset. |
 | `SUBMITTED` | Stop streaming and reconnect attempts. Submitted attempts cannot reopen this socket. |
 
 The server checks status every two seconds when idle. Text messages close
@@ -125,10 +126,51 @@ For review or lock, the API commits the event before sending a TCP alert
 to `127.0.0.1:9000`. The separate `SOCKET_ALERT` log records whether the
 daemon acknowledged it. An unreachable daemon leaves the flag intact.
 
-Run `python -m unittest -v backend.test_proctor_routes` with the FastAPI
-test client dependency installed. Tests use temporary SQLite and storage,
-simulated observations, and the real recorder. Examiner actions, private
-media access and pause-time accounting are separate integration steps.
+### Examiner controls
+
+API startup adds the `attempt_controls` table through the existing SQLAlchemy
+table setup. No existing rows need rewriting. Keep one API worker. Restart it
+after deploying these changes and verify the database account can create
+the new table. Existing submitted, previously finalized and IP-locked
+attempts stay closed.
+
+All routes below require the examiner login cookie. JSON responses use
+the existing `data` wrapper. Keep media requests on the same origin.
+
+| Method and path under `/api/v1/admin` | Result |
+| --- | --- |
+| `GET /proctor-report?exam_id=1` | Attempts with names, status, strike count, remaining time, socket connection and chronological events. Filter by `attempt_id` or page with `offset` and `limit` (default 50, maximum 100). |
+| `GET /socket-logs?exam_id=1` | Recent TCP alert records in ascending order. Pass the highest received ID as `after_id` for later polls. Also accepts `attempt_id` and `limit`. Older records may lack the payload. |
+| `GET /attempts/{id}/live-peek` | Latest JPEG or HTTP 204 if there is no fresh frame. Clear the viewer on 204. |
+| `GET /attempts/{id}/evidence/{event_id}/snapshot` | Annotated JPEG. |
+| `GET /attempts/{id}/evidence/{event_id}/replay` | WebM clip with byte-range support for seeking. |
+| `POST /attempts/{id}/actions` | Apply one examiner action and record the examiner ID, time, previous and new status, and strike change. |
+
+Use the report's `snapshot_url` and `replay_url` directly. Evidence may expire
+before its audit record, in which case the media route returns HTTP 404.
+Private files stay outside `/uploads/`. The browser never needs storage keys.
+
+| Action body | Effect |
+| --- | --- |
+| `{"action":"warn","message":"Please check your camera."}` | Queue a live warning for the connected socket. The student receives `admin_message`. An offline student returns HTTP 409. |
+| `{"action":"pause"}` | Freeze the remaining time and clear Live Peek. |
+| `{"action":"resume"}` | Restore the pre-pause state, including a pending review. |
+| `{"action":"lock"}` | Block work and freeze the timer until an examiner unlocks the attempt. |
+| `{"action":"unlock"}` | Reopen a reversible lock without changing strikes. |
+| `{"action":"dismiss","incident_id":"<details.incident_id>"}` | Dismiss all related flags once. Remove at most the strike actually charged. Evidence remains available. A pause or lock still requires a separate resume or unlock. |
+
+Any action can include a private `reason`. Render warnings as plain text.
+When a state changes, follow the returned `status` and `remaining_seconds`.
+The socket sends `state_sync` or `unlocked` when work resumes. The idle poll
+interval is two seconds. Keep typed answers in the exam room during pauses
+and locks. A screen violation now triggers a reversible lock without a zero
+or automatic submission. Refresh the report after a conflicting action (409).
+
+Run the isolated tests with the FastAPI test client dependency installed.
+
+```sh
+python -m unittest -v backend.test_proctor_routes backend.test_proctor_admin
+```
 
 ## Block 1 network setup
 

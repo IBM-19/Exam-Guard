@@ -147,6 +147,16 @@ class ProctorRecorder:
             active = self._sessions.get(attempt_id)
             return active.peek() if active else None
 
+    def connected(self, attempt_id: int) -> bool:
+        with self._sessions_lock:
+            return attempt_id in self._sessions
+
+    def clear_attempt(self, attempt_id: int):
+        with self._sessions_lock:
+            active = self._sessions.get(attempt_id)
+            if active:
+                active.clear()
+
     def _save(self, attempt_id: int, frames, analysis: FrameAnalysis) -> Evidence:
         key = "eg-" + uuid4().hex
         with self._storage_lock:

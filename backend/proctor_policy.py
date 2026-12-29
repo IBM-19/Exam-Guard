@@ -127,6 +127,12 @@ class ProctorPolicy:
         """Break continuity on pause or disconnect. Keep strikes and cooldowns."""
         self._runs.clear()
 
+    def after_intervention(self, strikes):
+        """Start a new incident after review without immediately repeating a dismissed flag."""
+        updated = ProctorPolicy(self.config, strikes=min(strikes, self.config.max_strikes))
+        updated._ready_at = self._ready_at.copy()
+        return updated
+
     def _time(self, now):
         now = time.monotonic() if now is None else now
         if not math.isfinite(now) or now < self._last_time:
@@ -204,6 +210,8 @@ class ProctorPolicy:
         for name, (present, seconds, cooldown, samples) in conditions.items():
             if present and self._observe(name, now, seconds, cooldown, samples):
                 fired.append(name)
+        # After an examiner unlock, honor the cooldown from the prior phone incident.
+        strict_phone = strict_phone and self._runs["phone"].fired
         if strict_phone and "phone" not in fired:
             # A weaker phone detection may already be under review in this run.
             fired.insert(0, "phone")

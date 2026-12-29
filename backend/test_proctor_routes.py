@@ -22,6 +22,7 @@ from sqlalchemy.orm import sessionmaker
 with patch.dict(os.environ, DATABASE_URL="sqlite://", JWT_SECRET="x" * 32,
                 FERNET_KEY=Fernet.generate_key().decode()):
     from backend import proctor_recorder as recorder, proctor_routes as routes, routes_exams
+    from backend import proctor_admin
     from backend.database import Base, get_db
     from backend.models import Exam, ExamAttempt, TelemetryLog, User
     from backend.proctor_ai import DetectedObject, FrameAnalysis, InvalidFrame, MAX_FRAME_BYTES
@@ -35,7 +36,7 @@ PHONE = replace(NORMAL, objects=(DetectedObject("cell phone", 0.92, BOX),))
 JPEG = cv2.imencode(".jpg", np.full((240, 320, 3), 120, np.uint8))[1].tobytes()
 
 
-class ProctorSocketTests(unittest.TestCase):
+class ProctorTestCase(unittest.TestCase):
     def setUp(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.evidence = folder / "private"
@@ -62,6 +63,7 @@ class ProctorSocketTests(unittest.TestCase):
 
         app = FastAPI()
         app.include_router(routes.router)
+        app.include_router(proctor_admin.router)
         app.include_router(routes_exams.router)
         app.dependency_overrides[get_db] = test_db
         self.analyzer = Mock()
@@ -106,6 +108,8 @@ class ProctorSocketTests(unittest.TestCase):
         self.wait_until(lambda: self.analyzer.analyze.call_count > calls)
         ws.send_bytes(JPEG)
 
+
+class ProctorSocketTests(ProctorTestCase):
     def test_login_origin_owner_and_role(self):
         self.deny(cookie="")
         self.deny(cookie=f"{COOKIE_NAME}=invalid")

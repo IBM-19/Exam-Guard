@@ -55,7 +55,7 @@ class ExamAttempt(Base):
     exam_id = Column(Integer, ForeignKey("exams.id"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     bound_ip = Column(String(64), nullable=False)       # Client IP locked at /start
-    status = Column(String(30), default="in_progress", nullable=False)  # in_progress, submitted, flagged
+    status = Column(String(30), default="IN_PROGRESS", nullable=False)
     score = Column(Float, nullable=True)
     violation_count = Column(Integer, default=0, nullable=False)
     started_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -64,6 +64,19 @@ class ExamAttempt(Base):
     exam = relationship("Exam", back_populates="attempts")
     student = relationship("User", back_populates="attempts")
     logs = relationship("TelemetryLog", back_populates="attempt")
+    control = relationship("AttemptControl", uselist=False, cascade="all, delete-orphan")
+
+
+class AttemptControl(Base):
+    """Optional per-attempt state. Existing attempts need no backfill."""
+    __tablename__ = "attempt_controls"
+
+    attempt_id = Column(Integer, ForeignKey("exam_attempts.id", ondelete="CASCADE"), primary_key=True)
+    paused_at = Column(DateTime(timezone=True))
+    paused_seconds = Column(Float, nullable=False, default=0)
+    resume_status = Column(String(30), nullable=False, default="IN_PROGRESS")
+    revision = Column(Integer, nullable=False, default=0)
+    warning_id = Column(Integer, nullable=False, default=0)
 
 
 class TelemetryLog(Base):

@@ -11,6 +11,7 @@ from sqlalchemy import text
 from backend.config import SERVER_IP
 from backend.database import SessionLocal, engine, Base
 from backend import models
+from backend.proctor_admin import router as proctor_admin_router
 from backend.proctor_recorder import ProctorRecorder
 from backend.proctor_routes import build_runtime, router as proctor_router
 from backend.routes_auth import router as auth_router
@@ -88,3 +89,4 @@ def whoami(request: Request):
 app.include_router(auth_router)
 app.include_router(exams_router)
 app.include_router(proctor_router)
+app.include_router(proctor_admin_router)
