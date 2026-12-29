@@ -23,9 +23,40 @@ let beat = null
 let armed = false
 const cam = ref(null)
 const camErr = ref('')
+const consent = ref(false)
+const paused = ref(false)
+const review = ref(false)
+const info = ref('')
+const adminMsg = ref('')
+const tech = ref('')
+const timeKnown = ref(false)
+const needFs = ref(false)
+const maxStrikes = ref(3)
+let wsWanted = false
+let infoT = null
 const strikes = ref(0)
 const warn = ref('')
 let warnT = null
+
+function note(t, secs) {
+  warn.value = t
+  clearTimeout(warnT)
+  if (secs) warnT = setTimeout(() => { warn.value = '' }, secs * 1000)
+}
+
+function syncStatus(s, m) {
+  review.value = s === 'NEEDS_REVIEW'
+  if (s === 'PAUSED_BY_ADMIN') doPause()
+  else if (s && s.startsWith('LOCKED')) {
+    if (state.value !== 'locked') lock(m || 'Your exam is locked. If your examiner unlocks it, it reopens here.')
+  } else if (s === 'IN_PROGRESS' || s === 'NEEDS_REVIEW') {
+    if (paused.value) doResume()
+    else if (state.value === 'locked') reopen()
+  } else if (s === 'SUBMITTED') {
+    stop()
+    router.replace('/scorecard/' + aid.value)
+  }
+}
 
 function onProctor(ev) {
   let d = null
@@ -34,14 +65,95 @@ function onProctor(ev) {
   } catch (e) {
     return
   }
+  const t = d.type || d.event
+  const m = d.message || d.warning || ''
   if (typeof d.strikes === 'number') strikes.value = d.strikes
-  const m = d.warning || d.message
-  if (m) {
-    warn.value = m
-    clearTimeout(warnT)
-    warnT = setTimeout(() => { warn.value = '' }, 6000)
+  if (typeof d.max_strikes === 'number') maxStrikes.value = d.max_strikes
+  if (typeof d.remaining_seconds === 'number') {
+    left.value = d.remaining_seconds
+    timeKnown.value = true
   }
-  if (d.locked) lock('Your exam was locked by the proctor' + (m ? ': ' + m : '.'))
+  if (t === 'advisory') {
+    info.value = m
+    clearTimeout(infoT)
+    infoT = setTimeout(() => { info.value = '' }, 8000)
+  } else if (t === 'warning') note(m || 'A proctor warning was recorded.', 8)
+  else if (t === 'needs_review') review.value = true
+  else if (t === 'admin_message') adminMsg.value = m
+  else if (t === 'paused') doPause()
+  else if (t === 'resumed') doResume()
+  else if (t === 'locked') lock(m || 'Your exam is locked. If your examiner unlocks it, it reopens here.')
+  else if (t === 'unlocked') reopen()
+  else if (t === 'technical_error') tech.value = m || 'A proctor technical problem was reported.'
+  else if (t === 'state_sync') {
+    tech.value = ''
+    syncStatus(d.status, m)
+  }
+}
+
+async function refreshStatus() {
+  try {
+    const d = await api.get('/api/v1/exams/attempts/' + aid.value)
+    strikes.value = d.violation_count || 0
+    syncStatus(d.status)
+  } catch (e) {
+    return
+  }
+}
+
+function doPause() {
+  paused.value = true
+  needFs.value = false
+  armed = false
+  stopFrames()
+}
+
+function doResume() {
+  paused.value = false
+  armed = !!document.fullscreenElement
+  needFs.value = !armed
+  if (state.value === 'live') startFrames()
+}
+
+async function backFs() {
+  try {
+    await document.documentElement.requestFullscreen()
+    armed = true
+    needFs.value = false
+  } catch (e) {
+    err.value = 'Your browser refused fullscreen. Allow it and try again.'
+  }
+}
+
+async function reopen() {
+  if (state.value !== 'locked') return
+  state.value = 'gate'
+  fx.shape = 'ring'
+  fx.boost = true
+  await heartbeat()
+  if (state.value !== 'locked') startTimers()
+}
+
+async function retryCam() {
+  await allowCam()
+  if (cam.value) {
+    camLost.value = false
+    cam.value.getVideoTracks()[0].onended = () => { camLost.value = true }
+  }
+}
+
+function startTimers() {
+  clearInterval(tick)
+  clearInterval(beat)
+  tick = setInterval(() => {
+    if (paused.value || !timeKnown.value) return
+    if (left.value > 0) left.value--
+    else submit()
+    fx.frac = left.value / (exam.value.duration_minutes * 60)
+  }, 1000)
+  beat = setInterval(() => {
+    if (!paused.value) heartbeat()
+  }, 10000)
 }
 let ws = null
 let retry = 0
@@ -69,9 +181,20 @@ function doSend() {
   }, 'image/jpeg', 0.6)
 }
 
-function startProctor() {
-  openSocket()
+function stopFrames() {
+  clearInterval(sender)
+  sender = null
+}
+
+function startFrames() {
+  stopFrames()
   sender = setInterval(sendFrame, 400)
+}
+
+function startProctor() {
+  wsWanted = true
+  if (!ws) openSocket()
+  if (!paused.value) startFrames()
 }
 
 function openSocket() {
@@ -80,11 +203,13 @@ function openSocket() {
   ws.binaryType = 'arraybuffer'
   ws.onmessage = onProctor
   ws.onopen = () => {
+    const again = retry > 0
     retry = 0
     pstate.value = ''
+    if (again) refreshStatus()
   }
   ws.onclose = () => {
-    if (state.value !== 'live') return
+    if (!wsWanted) return
     pstate.value = 'Proctor connection lost, retrying'
     retryT = setTimeout(openSocket, Math.min(8000, 1000 * 2 ** retry))
     retry++
@@ -92,7 +217,8 @@ function openSocket() {
 }
 
 function stopProctor() {
-  clearInterval(sender)
+  wsWanted = false
+  stopFrames()
   clearTimeout(retryT)
   if (ws) {
     ws.onclose = null
@@ -138,22 +264,28 @@ const spark = computed(() => {
   return h.map((v, i) => Math.round((i * 96) / Math.max(1, h.length - 1)) + ',' + Math.round(22 - (v / mx) * 20)).join(' ')
 })
 const clock = computed(() => {
+  if (!timeKnown.value) return '--:--'
   const m = Math.floor(left.value / 60)
   const s = left.value % 60
   return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0')
 })
 
-function stop() {
+function halt() {
   clearInterval(tick)
   clearInterval(beat)
   armed = false
-  stopProctor()
+  stopFrames()
   stopCam()
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
 }
 
+function stop() {
+  halt()
+  stopProctor()
+}
+
 function lock(m) {
-  stop()
+  halt()
   fx.shape = 'lock'
   fx.calm = false
   msg.value = m
@@ -167,6 +299,7 @@ async function heartbeat() {
     rtt.value = Math.round(performance.now() - t)
     hist.value = [...hist.value, rtt.value].slice(-24)
     left.value = d.remaining_seconds
+    timeKnown.value = true
     fx.bump++
   } catch (e) {
     if (e.status === 403) lock(e.message)
@@ -213,7 +346,7 @@ async function enter() {
 }
 
 async function submit() {
-  if (state.value !== 'live') return
+  if (state.value !== 'live' || paused.value) return
   state.value = 'sending'
   stop()
   try {
@@ -236,21 +369,21 @@ onMounted(async () => {
     const a = mine.find((x) => String(x.exam_id) === String(id))
     if (!a) return router.replace('/lobby')
     aid.value = a.attempt_id
-    if (a.status !== 'IN_PROGRESS') return router.replace('/scorecard/' + a.attempt_id)
+    if (a.status === 'SUBMITTED') return router.replace('/scorecard/' + a.attempt_id)
+    review.value = a.status === 'NEEDS_REVIEW'
+    paused.value = a.status === 'PAUSED_BY_ADMIN'
     answers.value = exam.value.questions.map((x) => (x.type === 'mcq' ? -1 : ''))
-    await heartbeat()
+    wsWanted = true
+    openSocket()
+    if (a.status.startsWith('LOCKED')) return lock('Your exam is locked. If your examiner unlocks it, it reopens here.')
+    if (!paused.value) await heartbeat()
     if (state.value === 'locked') return
     state.value = 'gate'
     fx.boost = true
     fx.shape = 'ring'
     fx.calm = false
     fx.frac = left.value / (exam.value.duration_minutes * 60)
-    tick = setInterval(() => {
-      if (left.value > 0) left.value--
-      else submit()
-      fx.frac = left.value / (exam.value.duration_minutes * 60)
-    }, 1000)
-    beat = setInterval(heartbeat, 10000)
+    startTimers()
     document.addEventListener('fullscreenchange', onFs)
     document.addEventListener('visibilitychange', onVis)
     window.addEventListener('blur', onBlur)
@@ -279,7 +412,7 @@ onBeforeUnmount(() => {
     <div v-else-if="state === 'locked'" class="pane narrow" role="alert">
       <h1>Exam locked</h1>
       <p>{{ msg }}</p>
-      <p class="muted">Contact your examiner if you think this is a mistake.</p>
+      <p class="muted">Contact your examiner if you think this is a mistake. If your examiner unlocks the exam, it reopens on this page.</p>
       <router-link class="btn primary" :to="'/scorecard/' + aid">View result</router-link>
     </div>
     <div v-else-if="state === 'gate'" class="pane narrow">
@@ -287,8 +420,12 @@ onBeforeUnmount(() => {
       <p class="muted">{{ exam.questions.length }} questions &middot; {{ exam.total_marks }} marks &middot; {{ clock }} left</p>
       <div v-if="err" class="err" role="alert">{{ err }}</div>
       <p>The exam needs your camera and runs in fullscreen. If you leave fullscreen, switch tabs or click away from this window, the exam locks immediately and scores 0.</p>
+      <div v-if="!cam" class="notice">
+        <p><b>Camera recording and evidence.</b> Your camera stays on during the exam. Frames are analysed to detect rule breaks, and images or clips may be saved as evidence. Only examiners can see them.</p>
+        <label class="opt"><input type="checkbox" v-model="consent" /><span>I understand and agree</span></label>
+      </div>
       <div v-if="camErr" class="err" role="alert">{{ camErr }}</div>
-      <button v-if="!cam" class="btn primary" @click="allowCam">Allow camera</button>
+      <button v-if="!cam" class="btn primary" :disabled="!consent" @click="allowCam">Allow camera</button>
       <button v-else class="btn primary" @click="enter">Enter fullscreen and begin</button>
     </div>
     <template v-else>
@@ -298,24 +435,32 @@ onBeforeUnmount(() => {
           <svg width="96" height="24" viewBox="0 0 96 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><polyline :points="spark" /></svg>
           {{ rtt === null ? 'Connection lost' : rtt + ' ms' }}
         </span>
-        <span v-if="camLost" class="lost">Camera lost</span>
+        <span v-if="review" class="badge warn">Under review</span>
+        <span v-if="tech" class="lost">{{ tech }}</span>
+        <span v-if="camLost" class="lost">Camera disconnected</span>
+        <button v-if="camLost" class="btn sm" @click="retryCam">Reconnect camera</button>
         <span v-if="pstate" class="lost">{{ pstate }}</span>
-        <span class="strikes" :aria-label="strikes + ' of 3 proctor strikes'"><i v-for="n in 3" :key="n" :class="{ on: n <= strikes }"></i>{{ strikes }}/3</span>
+        <span class="strikes" :aria-label="strikes + ' of ' + maxStrikes + ' proctor strikes'"><i v-for="n in maxStrikes" :key="n" :class="{ on: n <= strikes }"></i>{{ strikes }}/{{ maxStrikes }}</span>
         <span class="clock" :class="{ low: left < 60 }" role="timer" aria-label="Time left">{{ clock }}</span>
       </header>
       <div class="prog" :class="{ low: left < 60 }"><i :style="{ width: pctLeft + '%' }"></i></div>
       <video v-if="cam" :ref="setVid" class="campv" autoplay muted playsinline aria-label="Your camera preview"></video>
       <div class="xbody">
         <div v-if="warn" class="err" role="alert">{{ warn }}</div>
+        <div v-if="info" class="okmsg" role="status">{{ info }}</div>
+        <div v-if="camErr" class="err" role="alert">{{ camErr }}</div>
+        <div v-if="adminMsg" class="okmsg" role="status">Message from your examiner: {{ adminMsg }} <button class="btn sm" @click="adminMsg = ''">Dismiss</button></div>
+        <div v-if="needFs" class="okmsg" role="status">The exam resumed. Return to fullscreen to continue. <button class="btn sm" @click="backFs">Return to fullscreen</button></div>
+        <div v-if="paused" class="pane" role="status" style="margin-bottom: 16px"><h2>Exam paused by your examiner</h2><p class="muted" style="margin: 0">Your timer is stopped and your answers stay on this page. Keep this tab open.</p></div>
         <section class="pane">
           <p class="muted">Question {{ cur + 1 }} of {{ exam.questions.length }} &middot; {{ q.marks }} {{ q.marks === 1 ? 'mark' : 'marks' }}</p>
           <h2 style="font-size: 1.3rem">{{ q.q }}</h2>
           <img v-if="q.image_url" class="qimg" :src="q.image_url" alt="Question diagram" />
           <fieldset v-if="q.type === 'mcq'" style="border: 0; padding: 0; margin: 12px 0 0">
             <legend class="muted" style="margin-bottom: 10px">Choose one answer</legend>
-            <label v-for="(o, i) in q.options" :key="i" class="opt"><input type="radio" :name="'q' + cur" :value="i" v-model="answers[cur]" /><span>{{ o }}</span></label>
+            <label v-for="(o, i) in q.options" :key="i" class="opt"><input type="radio" :name="'q' + cur" :value="i" :disabled="paused" v-model="answers[cur]" /><span>{{ o }}</span></label>
           </fieldset>
-          <div v-else style="margin-top: 12px"><label for="ans">Your answer</label><textarea id="ans" v-model="answers[cur]"></textarea></div>
+          <div v-else style="margin-top: 12px"><label for="ans">Your answer</label><textarea id="ans" :disabled="paused" v-model="answers[cur]"></textarea></div>
           <div class="row" style="justify-content: space-between; margin-top: 18px">
             <button class="btn" :disabled="cur === 0" @click="cur--">Previous</button>
             <button class="btn" :disabled="cur === exam.questions.length - 1" @click="cur++">Next</button>
@@ -326,10 +471,10 @@ onBeforeUnmount(() => {
           <div class="qnav" role="group" aria-label="Questions">
             <button v-for="(x, i) in exam.questions" :key="i" :class="{ cur: i === cur, done: (x.type === 'mcq' ? answers[i] >= 0 : String(answers[i]).trim() !== '') }" :aria-current="i === cur" @click="cur = i">{{ i + 1 }}</button>
           </div>
-          <button v-if="!ask" class="btn primary" style="width: 100%" @click="ask = true">Submit exam</button>
+          <button v-if="!ask" class="btn primary" style="width: 100%" :disabled="paused" @click="ask = true">Submit exam</button>
           <div v-else>
             <p class="muted">Submit now? You cannot change answers afterwards.</p>
-            <div class="row"><button class="btn" @click="ask = false">Keep working</button><button class="btn primary" :disabled="state === 'sending'" @click="submit">{{ state === 'sending' ? 'Submitting' : 'Yes, submit' }}</button></div>
+            <div class="row"><button class="btn" @click="ask = false">Keep working</button><button class="btn primary" :disabled="state === 'sending' || paused" @click="submit">{{ state === 'sending' ? 'Submitting' : 'Yes, submit' }}</button></div>
           </div>
         </aside>
       </div>
@@ -343,4 +488,6 @@ onBeforeUnmount(() => {
 .strikes i { width: 12px; height: 12px; border-radius: 50%; background: #ffffff1f; }
 .strikes i.on { background: var(--bad); box-shadow: 0 0 10px var(--bad); }
 .lost { color: var(--warn); font-size: 0.85rem; }
+.notice { margin: 14px 0; }
+.notice input { width: auto; height: auto; }
 </style>

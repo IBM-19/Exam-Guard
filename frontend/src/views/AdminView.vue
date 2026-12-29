@@ -2,6 +2,8 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { api, ts } from '../api'
 import { fx } from '../fx'
+import ProctorWall from '../components/ProctorWall.vue'
+import WireFeed from '../components/WireFeed.vue'
 
 const tab = ref('live')
 const exams = ref([])
@@ -135,7 +137,7 @@ watch([rows, tab], () => {
   while (n.length < 3) n.push('idle')
   fx.nodes = n
   fx.shape = 'net'
-  fx.calm = tab.value === 'new'
+  fx.calm = tab.value !== 'live'
 }, { immediate: true })
 onMounted(async () => {
   await loadExams()
@@ -152,6 +154,7 @@ onBeforeUnmount(() => clearInterval(poll))
   <div v-if="msg" class="okmsg" role="status">{{ msg }}</div>
   <div class="tabs" role="tablist">
     <button role="tab" :aria-selected="tab === 'live'" @click="tab = 'live'">Exams and live sessions</button>
+    <button role="tab" :aria-selected="tab === 'proctor'" @click="tab = 'proctor'">Live proctoring</button>
     <button role="tab" :aria-selected="tab === 'new'" @click="tab = 'new'">New exam</button>
   </div>
 
@@ -212,6 +215,8 @@ onBeforeUnmount(() => clearInterval(poll))
       </section>
     </template>
   </div>
+
+  <div v-else-if="tab === 'proctor'"><ProctorWall /><WireFeed /></div>
 
   <form v-else class="card" novalidate @submit.prevent="create">
     <div class="cols">

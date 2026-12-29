@@ -79,10 +79,6 @@ async function go() {
       <input id="p" type="password" v-model="f.password" :autocomplete="mode === 'login' ? 'current-password' : 'new-password'" @blur="touched.password = true" />
       <div v-if="show('password')" class="hint">{{ bad.password }}</div>
     </div>
-    <div v-if="mode === 'register'" class="f">
-      <label for="r">Account type</label>
-      <select id="r" v-model="f.role"><option value="user">Candidate</option><option value="admin">Examiner</option></select>
-    </div>
     <button class="btn primary" style="width: 100%" :disabled="busy || wait > 0">{{ wait > 0 ? 'Wait ' + wait + 's' : busy ? 'Please wait' : mode === 'login' ? 'Enter secure session' : 'Create account' }}</button>
   </form>
   <p class="muted" style="margin-top: 18px">
