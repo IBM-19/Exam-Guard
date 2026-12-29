@@ -1,5 +1,31 @@
 # ExamGuard Phase 3 deployment
 
+## Block 2 verification and handoff
+
+See the [student and examiner API contract](../docs/block2-proctoring.md)
+for the state transitions, JSON examples, media requests, lab results and
+checks to repeat after the frontend merge.
+
+Run from the repository root in the API virtual environment. Install the
+models first using the steps below. Keep the TCP daemon on loopback and
+use the FastAPI test client dependency for the test suite.
+
+```sh
+python -m deploy.download_proctor_models --check
+python -m unittest backend.test_registration backend.test_proctor_ai backend.test_proctor_policy backend.test_proctor_recorder backend.test_proctor_routes backend.test_proctor_admin deploy.test_proctor_setup
+python -m deploy.verify_proctor
+python -m deploy.verify_proctor_flow
+```
+
+The first verifier processes 40 synthetic JPEGs after three warmups and
+decodes a full VP8 replay in a temporary folder. The second needs a running
+`examguard-sock` daemon on `127.0.0.1:9000` and a recent `websockets` client
+with the synchronous API and `proxy` option. It runs an isolated API on a
+random loopback port, creates temporary SQLite accounts and an exam, sends
+synthetic frames, and checks examiner actions and final submission. Expect
+one `ALERT TEST` entry in the local TCP daemon. Neither command uses a webcam.
+Run each in a fresh process. Check the real HTTPS route separately.
+
 ## Block 2 model setup
 
 Run from the project root using the same account and Python environment as the API.
@@ -222,7 +248,7 @@ sudo systemctl enable --now nginx
 sudo systemctl reload nginx
 ```
 
-Build with `npm ci` and `npm run build` in frontend on the laptop. The live Block 1 build uses frontend revision `897cdea` for the login countdown without the later camera client. Copy the build to VM1, then install the assets before the entry point.
+Build with `npm ci` and `npm run build` in frontend on the laptop. The Block 1 build uses frontend revision `897cdea` for the login countdown without the later camera client. Updating VM2 alone leaves VM1's installed frontend unchanged. After reviewing the merged client, copy its build to VM1 and install the assets before the entry point.
 
 ```
 # Laptop
