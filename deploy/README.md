@@ -50,6 +50,41 @@ The oldest pairs may expire sooner to make room. Leave extra disk space for a
 temporary encoding. Treat missing files as expired when displaying past events.
 Run `python -m unittest -v backend.test_proctor_recorder` for synthetic tests.
 
+### Supervisor review policy
+
+Use the defaults in `.env.example` for supervisor review. At three strikes the
+policy requests review and leaves the exam running. Set `AUTO_LOCK_ON_MAX_STRIKES=true`
+to request a lock at the cap. Independently, `INSTANT_LOCK_HIGH_CONF=true` requests
+a lock on one phone detection at or above both 75% and the configured threshold,
+or on sustained multiple faces. Books still require consecutive detections.
+Restart the service after editing settings.
+
+| Observation | Default trigger | Cooldown | Result |
+| --- | --- | --- | --- |
+| No face | 5 seconds | 15 seconds | Warning and one strike |
+| Multiple faces | 3 seconds | 20 seconds | High-priority review and one strike |
+| Phone or book | Same object class at least 75% for 2 consecutive frames | 20 seconds per class | Critical review and one strike |
+| Head turned | 30° sideways or 25° vertically | 15 seconds | Tip at 1 second, warning and one strike at 5 seconds |
+| Hand near ear or mouth | 4 seconds | 25 seconds | Examiner-only note, no strike |
+| Brightness below 35 | Immediate tip, review after 9 seconds | 20 seconds | No strike |
+
+Each continuous observation fires once. A new occurrence must satisfy its own
+trigger and cooldown. Overlapping rules and flags within two seconds share an
+incident ID and at most one strike. A gap of 1.5 seconds or longer breaks
+continuity. Timers use server time. At 2.5 frames per second the second frame
+arrives about 0.4 seconds after the first.
+
+For the WebSocket integration, keep one `ProctorPolicy` per attempt. Seed it with
+the persisted proctor strike count. Process frames in order with `evaluate`,
+call `technical_error` on processing failures, and `interrupt` on pause or
+disconnect. Retain the instance across short reconnects to preserve cooldowns.
+Use `strike_delta` for accounting, group events by `incident_id`, and keep
+`admin_only` observations off the student channel. Treat `save_evidence`,
+`alert` and `locked` as requests to the caller. The policy does not change exam
+status, send network messages or write the database.
+
+Run `python -m unittest -v backend.test_proctor_policy` to test the rules offline.
+
 ## Block 1 network setup
 
 The checked-in files use XX = 19 on the host-only network. Keep the host-only interface without a gateway. Back up existing site and service files before replacing them. Take the baseline scan in [ufw-rules.md](ufw-rules.md) before changing either firewall.

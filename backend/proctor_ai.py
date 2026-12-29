@@ -1,6 +1,7 @@
 """CPU analysis of one exam-room JPEG. No persistence, strikes or lock decisions."""
 
 import math
+import os
 from contextlib import ExitStack
 from dataclasses import dataclass
 from io import BytesIO
@@ -116,7 +117,9 @@ class ProctorAnalyzer:
     the shared native models. Call from a worker thread, outside the event loop.
     """
 
-    def __init__(self, models_dir: Path = PROCTOR_MODELS_DIR, *, low_light_limit: float = 35):
+    def __init__(self, models_dir: Path = PROCTOR_MODELS_DIR, *, low_light_limit: float | None = None):
+        if low_light_limit is None:
+            low_light_limit = float(os.getenv("PROCTOR_LOW_LIGHT_LIMIT", "35"))
         if not 0 < low_light_limit < 255:
             raise ValueError("Brightness limit must be between 0 and 255")
         self.low_light_limit = low_light_limit
