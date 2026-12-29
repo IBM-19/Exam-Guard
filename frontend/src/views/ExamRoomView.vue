@@ -23,6 +23,7 @@ let beat = null
 let armed = false
 const cam = ref(null)
 const camErr = ref('')
+const consent = ref(false)
 const strikes = ref(0)
 const warn = ref('')
 let warnT = null
@@ -287,8 +288,12 @@ onBeforeUnmount(() => {
       <p class="muted">{{ exam.questions.length }} questions &middot; {{ exam.total_marks }} marks &middot; {{ clock }} left</p>
       <div v-if="err" class="err" role="alert">{{ err }}</div>
       <p>The exam needs your camera and runs in fullscreen. If you leave fullscreen, switch tabs or click away from this window, the exam locks immediately and scores 0.</p>
+      <div v-if="!cam" class="notice">
+        <p><b>Camera recording and evidence.</b> Your camera stays on during the exam. Frames are analysed to detect rule breaks, and images or clips may be saved as evidence. Only examiners can see them.</p>
+        <label class="opt"><input type="checkbox" v-model="consent" /><span>I understand and agree</span></label>
+      </div>
       <div v-if="camErr" class="err" role="alert">{{ camErr }}</div>
-      <button v-if="!cam" class="btn primary" @click="allowCam">Allow camera</button>
+      <button v-if="!cam" class="btn primary" :disabled="!consent" @click="allowCam">Allow camera</button>
       <button v-else class="btn primary" @click="enter">Enter fullscreen and begin</button>
     </div>
     <template v-else>
@@ -343,4 +348,6 @@ onBeforeUnmount(() => {
 .strikes i { width: 12px; height: 12px; border-radius: 50%; background: #ffffff1f; }
 .strikes i.on { background: var(--bad); box-shadow: 0 0 10px var(--bad); }
 .lost { color: var(--warn); font-size: 0.85rem; }
+.notice { margin: 14px 0; }
+.notice input { width: auto; height: auto; }
 </style>
