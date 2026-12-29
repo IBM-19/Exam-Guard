@@ -56,9 +56,12 @@ async function start() {
   busy.value = false
 }
 
+const LABEL = { IN_PROGRESS: 'in progress', NEEDS_REVIEW: 'under review', PAUSED_BY_ADMIN: 'paused by examiner', LOCKED_CHEATING: 'locked', LOCKED_IP_MISMATCH: 'network lock', SUBMITTED: 'submitted' }
+const OPEN = ['IN_PROGRESS', 'NEEDS_REVIEW', 'PAUSED_BY_ADMIN']
+
 function tone(s) {
   if (s === 'SUBMITTED') return 'ok'
-  if (s === 'IN_PROGRESS') return 'warn'
+  if (OPEN.includes(s)) return 'warn'
   return 'bad'
 }
 
@@ -74,13 +77,14 @@ onMounted(load)
   <div v-else class="grid">
     <article v-for="e in exams" :key="e.id" class="pane lrow" :class="by[e.id] ? tone(by[e.id].status) : ''">
       <div>
-        <h2>{{ e.title }} <span v-if="by[e.id]" class="badge" :class="tone(by[e.id].status)" style="margin-left: 6px; vertical-align: 2px">{{ by[e.id].status.replace(/_/g, ' ').toLowerCase() }}</span></h2>
+        <h2>{{ e.title }} <span v-if="by[e.id]" class="badge" :class="tone(by[e.id].status)" style="margin-left: 6px; vertical-align: 2px">{{ LABEL[by[e.id].status] || by[e.id].status }}</span></h2>
         <p class="muted" style="margin-bottom: 6px">{{ e.description || 'No description.' }}</p>
         <div class="meta"><span>{{ e.duration_minutes }} min</span><span>{{ e.questions.length }} questions</span><span>{{ e.total_marks }} marks</span></div>
       </div>
       <button v-if="!by[e.id]" class="btn primary" @click="open(e)">Unlock and start</button>
-      <router-link v-else-if="by[e.id].status === 'IN_PROGRESS'" class="btn primary" :to="'/exam/' + e.id">Resume exam</router-link>
-      <router-link v-else class="btn" :to="'/scorecard/' + by[e.id].attempt_id">View result</router-link>
+      <router-link v-else-if="OPEN.includes(by[e.id].status)" class="btn primary" :to="'/exam/' + e.id">{{ by[e.id].status === 'PAUSED_BY_ADMIN' ? 'View paused exam' : 'Resume exam' }}</router-link>
+      <router-link v-else-if="by[e.id].status === 'SUBMITTED'" class="btn" :to="'/scorecard/' + by[e.id].attempt_id">View scorecard</router-link>
+      <router-link v-else class="btn" :to="'/scorecard/' + by[e.id].attempt_id">{{ by[e.id].status === 'LOCKED_IP_MISMATCH' ? 'Network security lock' : 'View lock status' }}</router-link>
     </article>
   </div>
   <div v-if="pick" class="veil" @keydown.esc="pick = null">
