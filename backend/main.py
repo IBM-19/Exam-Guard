@@ -12,6 +12,7 @@ from backend.config import SERVER_IP
 from backend.database import SessionLocal, engine, Base
 from backend import models
 from backend.proctor_recorder import ProctorRecorder
+from backend.proctor_routes import build_runtime, router as proctor_router
 from backend.routes_auth import router as auth_router
 from backend.routes_exams import router as exams_router
 from backend.security import client_ip
@@ -24,6 +25,7 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print("table creation failed:", e)
     app.state.recorder = ProctorRecorder()
+    app.state.proctor = await asyncio.to_thread(build_runtime)
     maintenance = asyncio.create_task(app.state.recorder.maintain())
     try:
         yield
@@ -31,6 +33,7 @@ async def lifespan(app: FastAPI):
         maintenance.cancel()
         with suppress(asyncio.CancelledError):
             await maintenance
+        await asyncio.to_thread(app.state.proctor.close)
 
 
 app = FastAPI(title="ExamGuard", lifespan=lifespan)
@@ -84,3 +87,4 @@ def whoami(request: Request):
 
 app.include_router(auth_router)
 app.include_router(exams_router)
+app.include_router(proctor_router)

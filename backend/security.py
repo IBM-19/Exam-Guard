@@ -1,7 +1,8 @@
 from datetime import datetime, timedelta, timezone
 import bcrypt
 from cryptography.fernet import Fernet
-from fastapi import Cookie, Depends, HTTPException, Request, status
+from fastapi import Cookie, Depends, HTTPException, status
+from starlette.requests import HTTPConnection
 import jwt
 from sqlalchemy.orm import Session
 
@@ -109,7 +110,7 @@ def require_admin(current_user: User = Depends(get_current_user)) -> User:
     return current_user
 
 
-def client_ip(request: Request) -> str:
+def client_ip(request: HTTPConnection) -> str:
     peer = request.client.host
     real = request.headers.get("x-real-ip")
     if real and TRUSTED_PROXY and peer == TRUSTED_PROXY:

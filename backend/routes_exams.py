@@ -7,9 +7,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from backend.database import get_db
-from backend.grader import grade_subjective
 from backend.models import Exam, ExamAttempt, TelemetryLog, User
-from backend.security import get_current_user, require_admin, encrypt_text, decrypt_text
+from backend.security import client_ip, get_current_user, require_admin, encrypt_text, decrypt_text
 from backend.schemas import ExamCreate, ExamUpdate, StartIn, HeartbeatIn, ViolationIn, SubmitIn, ok
 
 router = APIRouter(prefix="/api/v1/exams", tags=["exams"])
@@ -64,12 +63,11 @@ def get_exam(db, eid):
 
 def alert(msg):
     try:
-        s = socket.create_connection(("127.0.0.1", 9000), timeout=1)
-        s.sendall(msg.encode())
-        s.recv(16)
-        s.close()
+        with socket.create_connection(("127.0.0.1", 9000), timeout=1) as s:
+            s.sendall(msg.encode())
+            return s.recv(16) in (b"LOCAL", b"REMOTE")
     except OSError:
-        pass
+        return False
 
 
 def log(db, a, ip, rtt, ev, det):
@@ -86,14 +84,18 @@ def check_ip(db, a, ip, rtt):
         raise HTTPException(403, "IP mismatch, attempt locked")
 
 
-def active(db, eid, uid):
-    a = db.query(ExamAttempt).filter(ExamAttempt.exam_id == eid, ExamAttempt.user_id == uid).order_by(ExamAttempt.id.desc()).first()
+def active(db, eid, uid, *, allow_pause=False):
+    # Serialize status changes with the proctor while preserving review access.
+    a = (db.query(ExamAttempt).filter_by(exam_id=eid, user_id=uid)
+         .order_by(ExamAttempt.id.desc()).with_for_update().first())
     if not a:
         raise HTTPException(404, "No attempt found")
     if a.status in ("LOCKED_IP_MISMATCH", "LOCKED_CHEATING"):
         raise HTTPException(403, f"Attempt locked ({a.status})")
     if a.status == "SUBMITTED":
         raise HTTPException(400, "Already submitted")
+    if a.status == "PAUSED_BY_ADMIN" and not allow_pause:
+        raise HTTPException(409, "Exam paused by examiner")
     return a
 
 
@@ -269,7 +271,7 @@ def start(eid: int, body: StartIn, req: Request, db=Depends(get_db), u=Depends(g
     e = get_exam(db, eid)
     if decrypt_text(e.access_pin_enc) != body.pin:
         raise HTTPException(403, "Wrong PIN")
-    ip = req.client.host
+    ip = client_ip(req)
     a = db.query(ExamAttempt).filter(ExamAttempt.exam_id == eid, ExamAttempt.user_id == u.id).first()
     if a:
         a = active(db, eid, u.id)
@@ -293,8 +295,8 @@ def start(eid: int, body: StartIn, req: Request, db=Depends(get_db), u=Depends(g
 @router.post("/{eid}/heartbeat")
 def heartbeat(eid: int, body: HeartbeatIn, req: Request, db=Depends(get_db), u=Depends(get_current_user)):
     get_exam(db, eid)
-    a = active(db, eid, u.id)
-    ip = req.client.host
+    a = active(db, eid, u.id, allow_pause=True)
+    ip = client_ip(req)
     rtt = round(max(time.time() * 1000 - body.sent_at, 0.0), 2)
     check_ip(db, a, ip, rtt)
     log(db, a, ip, rtt, "HEARTBEAT_OK", "ok")
@@ -306,7 +308,7 @@ def heartbeat(eid: int, body: HeartbeatIn, req: Request, db=Depends(get_db), u=D
 def report_violation(eid: int, body: ViolationIn, req: Request, db=Depends(get_db), u=Depends(get_current_user)):
     get_exam(db, eid)
     a = active(db, eid, u.id)
-    ip = req.client.host
+    ip = client_ip(req)
     a.status = "LOCKED_CHEATING"
     a.score = 0.0
     a.violation_count = (a.violation_count or 0) + 1
@@ -321,7 +323,7 @@ def report_violation(eid: int, body: ViolationIn, req: Request, db=Depends(get_d
 def submit(eid: int, body: SubmitIn, req: Request, db=Depends(get_db), u=Depends(get_current_user)):
     e = get_exam(db, eid)
     a = active(db, eid, u.id)
-    ip = req.client.host
+    ip = client_ip(req)
     check_ip(db, a, ip, 0.0)
     now = naive(now_utc())
     if now > naive(a.started_at) + timedelta(minutes=e.duration_minutes):
@@ -358,6 +360,9 @@ def submit(eid: int, body: SubmitIn, req: Request, db=Depends(get_db), u=Depends
                 "correct": is_correct,
             })
         else:
+            # Load the separate text model only when a submission needs it.
+            from backend.grader import grade_subjective
+
             strictness = q.get("strictness", "normal")
             res = grade_subjective(
                 student_answer=str(stu_ans),

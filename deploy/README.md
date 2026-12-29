@@ -32,11 +32,10 @@ and container builds. Model setup does not capture or delete evidence.
 ### Private proctor recordings
 
 The API creates one recorder per worker. Keep the single-worker service setting
-while buffers and write locks live in process memory. The future WebSocket handler
-should open `app.state.recorder.session(attempt_id)` as a context manager, call
-`session.record(jpeg)` once per frame, and pass `flagged=analysis` on that same
-call only when the policy requests evidence. Run encoding off the event loop.
-Call `session.clear()` on pause and exit the context on submission or disconnect.
+while buffers and write locks live in process memory. The WebSocket opens one
+recording session per attempt. A second connection for the same attempt is
+rejected. Encoding runs in a worker thread. Pausing clears the buffer and
+disconnecting releases it.
 Live Peek returns a JPEG only while a frame is less than two seconds old.
 
 Each flag produces a private `snapshot.jpg` and silent VP8 `replay.webm`
@@ -74,16 +73,62 @@ incident ID and at most one strike. A gap of 1.5 seconds or longer breaks
 continuity. Timers use server time. At 2.5 frames per second the second frame
 arrives about 0.4 seconds after the first.
 
-For the WebSocket integration, keep one `ProctorPolicy` per attempt. Seed it with
-the persisted proctor strike count. Process frames in order with `evaluate`,
-call `technical_error` on processing failures, and `interrupt` on pause or
-disconnect. Retain the instance across short reconnects to preserve cooldowns.
-Use `strike_delta` for accounting, group events by `incident_id`, and keep
-`admin_only` observations off the student channel. Treat `save_evidence`,
-`alert` and `locked` as requests to the caller. The policy does not change exam
-status, send network messages or write the database.
+The API loads one shared analyzer at startup and keeps a separate policy per
+attempt. Disconnects break consecutive observations. Cooldowns survive a
+reconnect for 60 seconds on the same worker. Strike counts survive API restarts
+in `exam_attempts.violation_count`. Supervisor-only notes stay off the student
+socket. The text grader loads on the first subjective submission.
 
 Run `python -m unittest -v backend.test_proctor_policy` to test the rules offline.
+
+### Student camera WebSocket
+
+After consent and exam start, open `wss://<web-host>/ws/proctor/{attempt_id}`
+on the same origin as the exam page. Use the attempt ID returned by start.
+The browser sends its existing login cookie. The API checks the student role,
+ownership, bound IP, exam deadline and session expiry, including while idle.
+The existing login lasts 30 minutes. A fresh login is needed after expiry.
+Keep the trusted proxy, original host and forwarded scheme in the lab setup.
+
+Send binary 320×240 JPEGs at 2–2.5 frames per second, up to 256 KiB each.
+The server keeps only the latest waiting frame while processing the current
+one. On connection and on an external state change, expect a message like
+
+```json
+{"type":"state_sync","status":"IN_PROGRESS","strikes":0,"max_strikes":3,"locked":false}
+```
+
+Events keep those fields and add `message`, `priority` and `category`.
+The event types are `advisory`, `warning`, `needs_review`, `locked` and
+`technical_error`. Use `category` to style `lighting`, `tip`, `technical` and
+`behavior` messages. Use the server's strike count. A review can have zero
+strikes. Student messages never include private media keys.
+
+| Status | Student behavior |
+| --- | --- |
+| `IN_PROGRESS` | Send frames and allow answers. |
+| `NEEDS_REVIEW` | Keep the socket open and allow answers. The client can stop frames during review without generating camera-loss warnings. |
+| `PAUSED_BY_ADMIN` | Keep the socket open, retain typed answers and stop frames. Heartbeats continue. Submission returns HTTP 409. |
+| `LOCKED_CHEATING` | Stop frames and block submission. An AI lock leaves the score unset. Keep the socket open for status updates. |
+| `SUBMITTED` | Stop streaming and reconnect attempts. Submitted attempts cannot reopen this socket. |
+
+The server checks status every two seconds when idle. Text messages close
+the socket with 1003, oversized frames with 1009 and lost authorization with
+1008. A rejected handshake can appear as HTTP 403. Unavailable models or
+recording failures return a technical message and 1013. Check the session
+and attempt before retrying. Avoid repeated retries after submission.
+
+The API rechecks the attempt under a database row lock before saving a flag.
+`PROCTOR_*` telemetry stores event details, including an incident ID for
+grouping related flags and a private recording key when evidence exists.
+For review or lock, the API commits the event before sending a TCP alert
+to `127.0.0.1:9000`. The separate `SOCKET_ALERT` log records whether the
+daemon acknowledged it. An unreachable daemon leaves the flag intact.
+
+Run `python -m unittest -v backend.test_proctor_routes` with the FastAPI
+test client dependency installed. Tests use temporary SQLite and storage,
+simulated observations, and the real recorder. Examiner actions, private
+media access and pause-time accounting are separate integration steps.
 
 ## Block 1 network setup
 
